@@ -14,6 +14,11 @@ internal static class Program
         form.FormClosed += (_,_) => context.ExitThread();
         _ = form.Handle;
         form.BeginInvoke(new Action(async () => await form.StartAsync()));
+        using var shutdownRequest=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\ScreenWatchAI.InstallShutdown");
+        using var shutdownTimer=new System.Windows.Forms.Timer{Interval=300};
+        shutdownTimer.Tick+=(_,_)=>{if(shutdownRequest.WaitOne(0))form.RequestInstallerShutdown();};
+        shutdownTimer.Start();
         Application.Run(context);
+        shutdownTimer.Stop();
     }
 }

@@ -8,6 +8,7 @@ public sealed class RegionOverlay : Form
     bool dragging;
     readonly Panel actions = new() { Height = 48, Width = 360, BackColor = Color.White };
     public Bitmap? Result {get;private set;}
+    public Rectangle SelectedScreenArea=>new(Left+selection.Left,Top+selection.Top,selection.Width,selection.Height);
     public RegionOverlay(Bitmap screen, Rectangle bounds)
     {
         this.screen=screen; FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual;

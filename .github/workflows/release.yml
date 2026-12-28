@@ -70,6 +70,24 @@ jobs:
           if (!(Test-Path "$dest/ScreenWatchAI.exe") -or !(Test-Path "$dest/Web/index.html")) { throw "Installed files missing" }
           $actual = (Get-Item "$dest/ScreenWatchAI.exe").VersionInfo.FileVersion
           if ($actual -ne "$env:VERSION.0") { throw "Installed version mismatch: $actual" }
+          $ready = Join-Path $env:RUNNER_TEMP "screenwatch-shutdown-ready"
+          $signaled = Join-Path $env:RUNNER_TEMP "screenwatch-shutdown-signaled"
+          $job = Start-Job -ArgumentList $ready,$signaled -ScriptBlock {
+            param($ready,$signaled)
+            $mutex = [System.Threading.Mutex]::new($true,'Local\ScreenWatchAI')
+            $event = [System.Threading.EventWaitHandle]::new($false,[System.Threading.EventResetMode]::AutoReset,'Local\ScreenWatchAI.InstallShutdown')
+            try {
+              New-Item -ItemType File -Path $ready -Force | Out-Null
+              if (!$event.WaitOne(60000)) { throw "Installer did not signal the app" }
+              New-Item -ItemType File -Path $signaled -Force | Out-Null
+            } finally { $event.Dispose(); $mutex.ReleaseMutex(); $mutex.Dispose() }
+          }
+          try {
+            for ($i=0; $i -lt 80 -and !(Test-Path $ready); $i++) { Start-Sleep -Milliseconds 250 }
+            if (!(Test-Path $ready)) { throw "Shutdown test helper did not start" }
+            $upgrade = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dest`"") -Wait -PassThru
+            if ($upgrade.ExitCode -ne 0 -or !(Test-Path $signaled)) { throw "Graceful shutdown upgrade test failed" }
+          } finally { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue }
           $uninstall = Start-Process -FilePath "$dest/unins000.exe" -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "Uninstall smoke test failed" }
       - uses: actions/upload-artifact@v4
@@ -111,4 +129,4 @@ jobs:
           test "$manifest_tag" = "$tag"
           test "$manifest_hash" = "$(sha256sum "ScreenWatchAI_${tag}_Setup.exe" | cut -d' ' -f1)"
           test "$manifest_size" = "$(stat -c%s "ScreenWatchAI_${tag}_Setup.exe")"
-          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" "ScreenWatchAI-update.json" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. See CHANGELOG.md for changes. This release includes AI template recommendation with user confirmation and resilient update lookup." --latest
+          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" "ScreenWatchAI-update.json" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. See CHANGELOG.md for changes. This release includes scrolling capture, template drag and drop, and graceful installer shutdown." --latest

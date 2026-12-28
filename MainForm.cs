@@ -51,7 +51,7 @@ public sealed class MainForm : Form
             anchor=Location;placementTimer.Stop();placementTimer.Start();
         };
         try{Icon=new Icon(Path.Combine(AppContext.BaseDirectory,"Web","screenwatch.ico"));tray.Icon=Icon;}catch{}
-        var menu=new ContextMenuStrip();menu.Items.Add("열기",null,(_,_)=>OpenFromTray());menu.Items.Add("영역 캡처",null,(_,_)=>RequestCapture());menu.Items.Add("창 숨기기",null,(_,_)=>{openWhenReady=false;SavePlacement();Hide();});var lockItem=new ToolStripMenuItem("창 위치 고정"){Checked=store.Data.PositionLocked};
+        var menu=new ContextMenuStrip();menu.Items.Add("열기",null,(_,_)=>OpenFromTray());menu.Items.Add("영역 캡처",null,(_,_)=>RequestCapture());menu.Items.Add("스크롤 캡처",null,(_,_)=>_=Safe(CaptureScroll));menu.Items.Add("창 숨기기",null,(_,_)=>{openWhenReady=false;SavePlacement();Hide();});var lockItem=new ToolStripMenuItem("창 위치 고정"){Checked=store.Data.PositionLocked};
         lockItem.Click+=(_,_)=>{SetWindowLock(!store.Data.PositionLocked);};
         menu.Items.Add(lockItem);menu.Opening+=(_,_)=>lockItem.Checked=store.Data.PositionLocked;
         menu.Items.Add("불투명도 100%",null,(_,_)=>SetWindowOpacity(100));
@@ -85,6 +85,14 @@ public sealed class MainForm : Form
             MessageBox.Show("초기화 실패: "+e.Message);
             closing=true;Close();
         }
+    }
+    public void RequestInstallerShutdown()
+    {
+        if(closing||IsDisposed)return;
+        if(active||capturingRegion){tray.ShowBalloonTip(4000,"ScreenWatch AI","작업을 완료하거나 취소한 후 설치를 다시 진행하세요.",ToolTipIcon.Warning);return;}
+        if(images.Count>0&&MessageBox.Show("설치 프로그램이 종료를 요청했습니다. 저장하지 않은 분석 결과는 사라집니다. 종료할까요?",
+            "ScreenWatch AI 업데이트",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        closing=true;Close();
     }
     void OpenFromTray()
     {
@@ -225,7 +233,18 @@ public sealed class MainForm : Form
         core.Settings.AreDevToolsEnabled=false;core.Settings.AreDefaultContextMenusEnabled=false;
         core.NavigationStarting+=(_,e)=>{if(e.Uri!="https://screenwatch.local/index.html")e.Cancel=true;};
         core.NewWindowRequested+=(_,e)=>e.Handled=true;
-        core.WebMessageReceived+=async (_,e)=>{if(e.Source!="https://screenwatch.local/index.html")return;await Safe(()=>Dispatch(e.WebMessageAsJson));};
+        core.WebMessageReceived+=async (_,e)=>{
+            if(e.Source!="https://screenwatch.local/index.html")return;
+            await Safe(async ()=>{
+                using var message=JsonDocument.Parse(e.WebMessageAsJson);
+                if(Str(message.RootElement,"action")=="registerDropped"){
+                    EnsureIdle();
+                    // Paths are obtained from native File objects supplied by the user's drop, never arbitrary JS strings.
+                    var paths=e.AdditionalObjects.OfType<CoreWebView2File>().Select(f=>f.Path).ToArray();
+                    RegisterTemplates(paths);
+                }else await Dispatch(e.WebMessageAsJson);
+            });
+        };
         core.NavigationCompleted+=(_,e)=>{
             if(e.IsSuccess||closing||IsDisposed)return;
             MessageBox.Show("프로그램 화면 로딩 실패: "+e.WebErrorStatus);
@@ -268,6 +287,39 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 AddImage(result,true);showAfter=true;
             }
         }finally{active=false;capturingRegion=false;if(!closing&&!IsDisposed){if(showAfter)Restore();Send("busy",false);}}
+    }
+    async Task CaptureScroll()
+    {
+        EnsureIdle();if(!uiReady)return;
+        bool showAfter=Visible;active=true;capturingRegion=true;Send("busy",true);Hide();
+        List<Bitmap>? frames=null;
+        try{
+            await Task.Delay(300);if(closing||IsDisposed)return;
+            var bounds=SystemInformation.VirtualScreen;
+            using var screen=CaptureService.Capture(bounds);
+            Rectangle area;Bitmap initial;
+            using(var overlay=new RegionOverlay(screen,bounds)){
+                if(overlay.ShowDialog()!=DialogResult.OK||overlay.Result is not Bitmap selected)return;
+                initial=selected;area=overlay.SelectedScreenArea;
+            }
+            if(closing||IsDisposed){initial.Dispose();return;}
+            using var panel=new ScrollCapturePanel(area,initial);
+            var finished=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            panel.FormClosed+=(_,_)=>{frames=panel.TakeFrames();finished.TrySetResult(true);};
+            panel.Show();await finished.Task;
+            if(closing||IsDisposed||frames==null||frames.Count==0)return;
+            // The modeless strip may be disposed by Close, so ownership is transferred before disposal.
+            Bitmap? merged=await Task.Run(()=>ScrollStitcher.TryMerge(frames));
+            if(closing||IsDisposed){merged?.Dispose();return;}
+            foreach(var b in images)b.Dispose();images.Clear();
+            if(merged!=null){images.Add(merged);}
+            else{images.AddRange(frames);frames.Clear();}
+            Preview();Send("captured");showAfter=true;
+            Send("status",merged!=null?"스크롤 이미지 병합 완료":"겹침 확인 불가 · 개별 이미지로 유지");
+        }finally{
+            if(frames!=null)foreach(var b in frames)b.Dispose();
+            active=false;capturingRegion=false;if(!closing&&!IsDisposed){if(showAfter)Restore();Send("busy",false);}
+        }
     }
     async Task CaptureMonitor()
     {
@@ -327,6 +379,7 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
         switch(action)
         {
             case "capture":await CaptureRegion();break;
+            case "scrollCapture":await CaptureScroll();break;
             case "monitor":await CaptureMonitor();break;
             case "window":await CaptureWindow();break;
             case "again":if(lastWindow==null)await CaptureWindow();else await CaptureSpecificWindow(lastWindow);break;
@@ -380,8 +433,8 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
             case "keyPage":Process.Start(new ProcessStartInfo("https://aistudio.google.com/apikey"){UseShellExecute=true});break;
             case "register":
                 using(var d=new OpenFileDialog{Filter="서식|*.hwpx;*.xlsx;*.xlsm;*.docx;*.hwp;*.xls;*.pdf",Multiselect=true})
-                    if(d.ShowDialog(this)==DialogResult.OK)foreach(var path in d.FileNames){if(store.Data.Templates.Any(t=>string.Equals(t.Path,path,StringComparison.OrdinalIgnoreCase)))continue;store.Data.Templates.Add(new(Guid.NewGuid().ToString("N"),Path.GetFileNameWithoutExtension(path),path,Store.HashFile(path),""));}
-                store.Save();State();break;
+                    if(d.ShowDialog(this)==DialogResult.OK)RegisterTemplates(d.FileNames);
+                break;
             case "removeTemplate":store.Data.Templates.RemoveAll(t=>t.Id==Str(p,"id"));if(Template(store.Data.LastTemplateId)==null)store.Data.LastTemplateId="";store.Save();State();break;
             case "templateKeywords":
                 {var t=Template(Str(p,"id"));if(t!=null){store.Data.Templates[store.Data.Templates.IndexOf(t)]=t with{Keywords=Str(p,"keywords")};store.Save();State();}break;}
@@ -400,6 +453,14 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 using var d=new SaveFileDialog{Filter=$"서식 파일|*{ext}",DefaultExt=ext,FileName=t.Name+"_작성",OverwritePrompt=true};
                 if(d.ShowDialog(this)==DialogResult.OK){TemplateService.Fill(t,d.FileName,fields);Send("status","서식 저장 완료");}break;}
         }
+    }
+    void RegisterTemplates(string[] paths)
+    {
+        if(paths.Length==0){Send("error","등록할 로컬 서식 파일이 없습니다. 찾아보기를 이용하세요.");return;}
+        var result=TemplateRegistration.Add(store.Data.Templates,paths);
+        if(result.Added>0)store.Save();
+        State();Send("templateRegistration",new{result.Added,result.Duplicate,result.Invalid});
+        Send("status",$"서식 등록 {result.Added}개 · 중복 {result.Duplicate}개 · 미지원/오류 {result.Invalid}개");
     }
     async Task SearchLaw(string query)
     {

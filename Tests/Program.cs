@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using ScreenWatchAI.AI;
+using ScreenWatchAI.Capture;
 using ScreenWatchAI.Services;
 using ScreenWatchAI.Templates;
 void Assert(bool v,string name){if(!v)throw new Exception("FAIL "+name);Console.WriteLine("PASS "+name);}
@@ -236,6 +237,34 @@ using(var handler=new FakeUpdateHandler("failure",UpdateManifest())){
     try{await updater.CheckAsync(CancellationToken.None);throw new Exception("FAIL update error detail");}
     catch(UpdateClient.UpdateFailure ex){Assert(ex.Message.Contains("403")&&ex.Message.Contains("404"),"both update failure stages reported");}
 }
+// Scroll overlap: unique seam only, unchanged and ambiguous frames are not guessed.
+var scrollRows=Enumerable.Range(1,120).Select(x=>(ulong)x).ToArray();
+var shifted=Enumerable.Range(31,120).Select(x=>(ulong)x).ToArray();
+Assert(ScrollStitcher.FindMatch(scrollRows,shifted).Offset==30,"scroll exact overlap");
+Assert(ScrollStitcher.FindMatch(scrollRows,scrollRows).Identical,"scroll no change");
+Assert(ScrollStitcher.FindMatch(scrollRows,Enumerable.Range(200,120).Select(x=>(ulong)x).ToArray()).Offset<0,"scroll no overlap retains frames");
+var repeating=Enumerable.Range(0,120).Select(x=>(ulong)(x%10)).ToArray();
+var repeatingShift=Enumerable.Range(1,120).Select(x=>(ulong)(x%10)).ToArray();
+Assert(ScrollStitcher.FindMatch(repeating,repeatingShift).Offset<0,"ambiguous repeated patterns rejected");
+using(var firstFrame=new System.Drawing.Bitmap(12,120,System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+using(var nextFrame=new System.Drawing.Bitmap(12,120,System.Drawing.Imaging.PixelFormat.Format32bppArgb)){
+    for(int y=0;y<120;y++)for(int x=0;x<12;x++){
+        firstFrame.SetPixel(x,y,System.Drawing.Color.FromArgb(255,y,0,0));
+        nextFrame.SetPixel(x,y,System.Drawing.Color.FromArgb(255,y+30,0,0));
+    }
+    using var merged=ScrollStitcher.TryMerge([firstFrame,nextFrame]);
+    Assert(merged!=null&&merged.Height==150&&merged.GetPixel(0,149).R==149,"bitmap stitch appends new content only");
+}
+var regDir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(regDir);
+try{
+    var docx=Path.Combine(regDir,"registered.docx");TemplateService.NewDocx(docx,"{{항목}}");
+    var invalid=Path.Combine(regDir,"invalid.exe");File.WriteAllText(invalid,"synthetic");
+    var list=new List<TemplateItem>();
+    var result=TemplateRegistration.Add(list,[docx,docx,invalid,Path.Combine(regDir,"missing.pdf"),"relative.docx"]);
+    Assert(result.Added==1&&result.Duplicate==1&&result.Invalid==3&&list.Count==1,"picker/drop registration rejects duplicates and invalid paths");
+    Assert(list[0].Hash==Store.HashFile(docx)&&list[0].Path==docx,"registration retains original path and hash");
+}finally{Directory.Delete(regDir,true);}
 sealed class FakeUpdateHandler(string mode,string manifest,string apiJson=""):HttpMessageHandler
 {
     public int ApiCalls,ManifestCalls;

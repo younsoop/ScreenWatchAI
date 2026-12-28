@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.8.3</Version>
+    <Version>0.8.4</Version>
     <ApplicationIcon>Web\screenwatch.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
