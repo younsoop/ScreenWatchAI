@@ -1,0 +1,104 @@
+name: Windows build and release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: screenwatch-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Read and validate version
+        id: version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content ScreenWatchAI.csproj -Raw)).Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid project version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Build and offline tests
+        shell: pwsh
+        run: |
+          dotnet build ScreenWatchAI.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+          dotnet run --project Tests/ScreenWatchAI.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+      - name: Publish Windows x64
+        shell: pwsh
+        run: |
+          dotnet publish ScreenWatchAI.csproj -c Release -r win-x64 --self-contained true -o release-output
+          if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
+      - name: Build installer and source
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          }
+          & $iscc "/DMyAppVersion=$env:VERSION" Deployment/ScreenWatchAI.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+          $setup = "ScreenWatchAI_v${env:VERSION}_Setup.exe"
+          if (!(Test-Path "dist/$setup")) { throw "Installer missing" }
+          $hash = (Get-FileHash "dist/$setup" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $setup" | Set-Content "dist/$setup.sha256" -Encoding ascii
+          git archive --format=zip --prefix=ScreenWatchAI/ --output="dist/ScreenWatchAI_v${env:VERSION}_Source.zip" HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Source archive failed" }
+      - name: Installer smoke test
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "ScreenWatchAI-test"
+          $setup = Resolve-Path "dist/ScreenWatchAI_v${env:VERSION}_Setup.exe"
+          $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dest`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Install smoke test failed: $($p.ExitCode)" }
+          if (!(Test-Path "$dest/ScreenWatchAI.exe") -or !(Test-Path "$dest/Web/index.html")) { throw "Installed files missing" }
+          $actual = (Get-Item "$dest/ScreenWatchAI.exe").VersionInfo.FileVersion
+          if ($actual -ne "$env:VERSION.0") { throw "Installed version mismatch: $actual" }
+          $uninstall = Start-Process -FilePath "$dest/unins000.exe" -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstall smoke test failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenwatch-release
+          path: dist/*
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: screenwatch-release
+          path: dist
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists; not overwriting."
+            exit 0
+          fi
+          cd dist
+          sha256sum -c "ScreenWatchAI_${tag}_Setup.exe.sha256"
+          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. Includes tray startup, income/asset applied-amount analysis and verified release update support." --latest

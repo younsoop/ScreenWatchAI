@@ -1,12 +1,15 @@
 
 #define MyAppName "ScreenWatch AI"
-#define MyAppVersion "0.6.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.8.1"
+#endif
 #define MyAppExeName "ScreenWatchAI.exe"
 
 [Setup]
 AppId=ScreenWatchAI
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}.0
 DefaultDirName={localappdata}\Programs\ScreenWatchAI
 DefaultGroupName=ScreenWatch AI
 PrivilegesRequired=lowest
@@ -33,4 +36,16 @@ Name: "{group}\ScreenWatch AI"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\ScreenWatch AI"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Run ScreenWatch AI"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Run ScreenWatch AI"; Flags: nowait postinstall skipifsilent; Check: IsNormalInstall
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifsilent; Check: IsUpdateInstall
+
+[Code]
+function IsUpdateInstall(): Boolean;
+begin
+  Result := ExpandConstant('{param:SCREENWATCHUPDATE|0}') = '1';
+end;
+
+function IsNormalInstall(): Boolean;
+begin
+  Result := not IsUpdateInstall();
+end;

@@ -13,6 +13,8 @@ public sealed class Settings
     public string GeminiModel { get; set; } = "gemini-3.1-flash-lite";
     public string Hotkey { get; set; } = "Ctrl+Shift+S";
     public string Selection { get; set; } = "recommend";
+    public bool StartInTray { get; set; } = true;
+    public bool CheckUpdatesOnStart { get; set; } = true;
     public bool Topmost { get; set; }
     public bool PositionLocked { get; set; }
     public int OpacityPercent { get; set; } = 100;

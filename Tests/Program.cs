@@ -131,6 +131,46 @@ Assert(savedGuides.GuideFor(savedGuides.LastTask)=="사용자 요약 지침","sa
 Assert(savedGuides.GuideFor("설명")==defaults["설명"]&&savedGuides.GuideFor("사용자 지침")=="기존 사용자 편집 지침","other tasks unchanged");
 Assert(AnalysisGuides.Get(new(){{"검토"," "}},"검토")==defaults["검토"],"empty task uses its own default");
 Assert(AnalysisGuides.Normalize(new(){{"요약","짧게"},{"invalid","ignored"}}).Count==5,"normalize missing/unknown task keys");
+// Common income/assets table rule survives custom task guides and structured template output.
+foreach(var taskName in defaults.Keys){
+    var taskGuide=AnalysisGuides.Get(new(){{taskName,"사용자 지정 지침"}},taskName);
+    var prompt=AnalysisGuides.BuildPrompt(taskGuide,[]);
+    Assert(prompt.Contains(taskGuide)&&prompt.Contains(AnalysisGuides.IncomeAssetRule),"income table common rule "+taskName);
+    Assert(prompt.Contains("이 유형이 아닌 이미지에는 이 열 선택 규칙을 적용하지")&&prompt.Contains("실제 0은 0"),"conditional rule and actual zero "+taskName);
+}
+var fieldPrompt=AnalysisGuides.BuildPrompt("사용자 지정 지침",["금융재산","근로소득"]);
+Assert(fieldPrompt.Contains("반영금액이 빈칸이면 다른 열의 값이나 0으로 대체하지 말고")&&fieldPrompt.Contains("미기재 또는 확인 불가인 항목의 JSON 값은 빈 문자열")&&fieldPrompt.Contains(JsonSerializer.Serialize(new[]{"금융재산","근로소득"})),"income template prompt retains field keys and blank handling");
+// Tray-first startup preferences migrate naturally from earlier JSON.
+var oldTraySettings=JsonSerializer.Deserialize<Settings>("{}")!;
+Assert(oldTraySettings.StartInTray,"older settings default to tray startup");
+var traySettings=new Settings{StartInTray=false,LastView="expanded",Hotkey="Ctrl+Shift+S"};
+var trayRoundtrip=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(traySettings))!;
+Assert(!trayRoundtrip.StartInTray&&trayRoundtrip.LastView=="expanded"&&trayRoundtrip.Hotkey=="Ctrl+Shift+S","tray startup preference and previous view persist");
+// Public release metadata parsing and integrity tests; no network traffic.
+string ReleaseJson(string tag,bool draft=false,bool prerelease=false,bool checksum=true,bool badUrl=false)
+{
+    var name="ScreenWatchAI_"+tag+"_Setup.exe";
+    var assets=new List<object>{new{name,state="uploaded",size=123L,browser_download_url=badUrl?"https://example.invalid/"+name:UpdateClient.ReleasesPage+"/download/"+tag+"/"+name}};
+    if(checksum)assets.Add(new{name=name+".sha256",state="uploaded",size=100L,browser_download_url=UpdateClient.ReleasesPage+"/download/"+tag+"/"+name+".sha256"});
+    return JsonSerializer.Serialize(new{tag_name=tag,draft,prerelease,assets});
+}
+var current=new Version(0,8,1,0);
+Assert(UpdateClient.ParseRelease(ReleaseJson("v0.10.0"),current)?.Version==new Version(0,10,0),"update numeric version ordering");
+Assert(UpdateClient.ParseRelease(ReleaseJson("v0.8.1"),current)==null&&UpdateClient.ParseRelease(ReleaseJson("v0.6.0"),current)==null,"no same version or downgrade");
+Assert(UpdateClient.ParseRelease(ReleaseJson("v0.9.0",draft:true),current)==null&&UpdateClient.ParseRelease(ReleaseJson("v0.9.0",prerelease:true),current)==null,"ignore draft and prerelease");
+Throws(()=>UpdateClient.ParseRelease(ReleaseJson("v0.9.0",checksum:false),current),"missing checksum rejects update");
+Throws(()=>UpdateClient.ParseRelease(ReleaseJson("v0.9.0",badUrl:true),current),"foreign download URL rejected");
+Throws(()=>UpdateClient.ParseRelease(ReleaseJson("v0.9.0-beta"),current),"invalid stable tag rejected");
+var digest=new string('a',64);
+Assert(UpdateClient.ParseChecksum(digest+"  ScreenWatchAI_v0.9.0_Setup.exe","ScreenWatchAI_v0.9.0_Setup.exe")==digest.ToUpperInvariant(),"checksum format accepted");
+Throws(()=>UpdateClient.ParseChecksum(digest+"  other.exe","ScreenWatchAI_v0.9.0_Setup.exe"),"wrong checksum filename rejected");
+var tempUpdate=Path.GetTempFileName();
+try{
+    File.WriteAllText(tempUpdate,"synthetic installer");
+    Assert(UpdateClient.VerifyFile(tempUpdate,Store.HashFile(tempUpdate))&&!UpdateClient.VerifyFile(tempUpdate,digest),"file hash match and mismatch");
+}finally{File.Delete(tempUpdate);}
+Assert(JsonSerializer.Deserialize<Settings>("{}")!.CheckUpdatesOnStart,"legacy update preference default");
+Assert(!JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(new Settings{CheckUpdatesOnStart=false}))!.CheckUpdatesOnStart,"update preference persists");
 sealed class FakeGemini(string mode):HttpMessageHandler
 {
     public int Posts, BillingReads;
