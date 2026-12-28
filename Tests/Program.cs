@@ -210,6 +210,46 @@ try{
 }finally{File.Delete(tempUpdate);}
 Assert(JsonSerializer.Deserialize<Settings>("{}")!.CheckUpdatesOnStart,"legacy update preference default");
 Assert(!JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(new Settings{CheckUpdatesOnStart=false}))!.CheckUpdatesOnStart,"update preference persists");
+// Update fallback manifest, bounded retry and diagnostic detail (fake HTTP, no real network).
+string UpdateManifest(string tag="v0.9.0",string repo=UpdateClient.Repository,string? checksum=null,string? hash=null)
+{
+    string name="ScreenWatchAI_"+tag+"_Setup.exe";
+    return JsonSerializer.Serialize(new{schema=1,repository=repo,tag,installer=name,checksum=checksum??name+".sha256",size=1024,sha256=hash??new string('b',64)});
+}
+Assert(UpdateClient.ParseManifest(UpdateManifest(),new Version(0,8,3))?.ExpectedHash==new string('B',64),"manifest validated version hash");
+Assert(UpdateClient.ParseManifest(UpdateManifest("v0.8.3"),new Version(0,8,3))==null,"manifest same version not updated");
+Throws(()=>UpdateClient.ParseManifest(UpdateManifest(repo:"other/repo"),current),"foreign manifest repository rejected");
+Throws(()=>UpdateClient.ParseManifest(UpdateManifest(checksum:"other.exe.sha256"),current),"wrong manifest checksum name rejected");
+Throws(()=>UpdateClient.ParseManifest(UpdateManifest(hash:"invalid"),current),"wrong manifest digest rejected");
+using(var handler=new FakeUpdateHandler("fallback",UpdateManifest())){
+    using var updater=new UpdateClient(handler);
+    var release=await updater.CheckAsync(CancellationToken.None);
+    Assert(release?.Tag=="v0.9.0"&&handler.ApiCalls==1&&handler.ManifestCalls==1,"API blocked falls back to manifest");
+}
+using(var handler=new FakeUpdateHandler("retry",UpdateManifest(),ReleaseJson("v0.9.0"))){
+    using var updater=new UpdateClient(handler);
+    var release=await updater.CheckAsync(CancellationToken.None);
+    Assert(release?.Tag=="v0.9.0"&&handler.ApiCalls==2&&handler.ManifestCalls==0,"transient API error retries then succeeds");
+}
+using(var handler=new FakeUpdateHandler("failure",UpdateManifest())){
+    using var updater=new UpdateClient(handler);
+    try{await updater.CheckAsync(CancellationToken.None);throw new Exception("FAIL update error detail");}
+    catch(UpdateClient.UpdateFailure ex){Assert(ex.Message.Contains("403")&&ex.Message.Contains("404"),"both update failure stages reported");}
+}
+sealed class FakeUpdateHandler(string mode,string manifest,string apiJson=""):HttpMessageHandler
+{
+    public int ApiCalls,ManifestCalls;
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
+    {
+        if(request.RequestUri!.Host=="api.github.com"){
+            ApiCalls++;
+            var status=mode=="retry"?(ApiCalls==1?HttpStatusCode.ServiceUnavailable:HttpStatusCode.OK):HttpStatusCode.Forbidden;
+            return Task.FromResult(new HttpResponseMessage(status){Content=new StringContent(apiJson,Encoding.UTF8,"application/json")});
+        }
+        ManifestCalls++;
+        return Task.FromResult(new HttpResponseMessage(mode=="failure"?HttpStatusCode.NotFound:HttpStatusCode.OK){Content=new StringContent(manifest,Encoding.UTF8,"application/json")});
+    }
+}
 sealed class FakeGemini(string mode):HttpMessageHandler
 {
     public int Posts, BillingReads;

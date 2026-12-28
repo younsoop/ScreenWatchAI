@@ -1,7 +1,7 @@
 name: Windows build and release
 on:
   push:
-    branches: [main, "review/**"]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,6 +54,8 @@ jobs:
           if (!(Test-Path "dist/$setup")) { throw "Installer missing" }
           $hash = (Get-FileHash "dist/$setup" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $setup" | Set-Content "dist/$setup.sha256" -Encoding ascii
+          $manifest = @{schema=1; repository=$env:GITHUB_REPOSITORY; tag="v$env:VERSION"; installer=$setup; checksum="$setup.sha256"; size=(Get-Item "dist/$setup").Length; sha256=$hash}
+          $manifest | ConvertTo-Json -Compress | Set-Content "dist/ScreenWatchAI-update.json" -Encoding utf8
           git archive --format=zip --prefix=ScreenWatchAI/ --output="dist/ScreenWatchAI_v${env:VERSION}_Source.zip" HEAD
           if ($LASTEXITCODE -ne 0) { throw "Source archive failed" }
       - name: Installer smoke test
@@ -101,4 +103,12 @@ jobs:
           fi
           cd dist
           sha256sum -c "ScreenWatchAI_${tag}_Setup.exe.sha256"
-          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. See CHANGELOG.md for changes. This release includes AI template recommendation with user confirmation." --latest
+          repo=$(jq -r .repository ScreenWatchAI-update.json)
+          manifest_tag=$(jq -r .tag ScreenWatchAI-update.json)
+          manifest_hash=$(jq -r .sha256 ScreenWatchAI-update.json)
+          manifest_size=$(jq -r .size ScreenWatchAI-update.json)
+          test "$repo" = "$GITHUB_REPOSITORY"
+          test "$manifest_tag" = "$tag"
+          test "$manifest_hash" = "$(sha256sum "ScreenWatchAI_${tag}_Setup.exe" | cut -d' ' -f1)"
+          test "$manifest_size" = "$(stat -c%s "ScreenWatchAI_${tag}_Setup.exe")"
+          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" "ScreenWatchAI-update.json" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. See CHANGELOG.md for changes. This release includes AI template recommendation with user confirmation and resilient update lookup." --latest

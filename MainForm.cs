@@ -119,7 +119,7 @@ public sealed class MainForm : Form
             UpdateStatus("최신 버전 확인 중");
             UpdateClient.Release? release;
             using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(operation.Token)){
-                timeout.CancelAfter(TimeSpan.FromSeconds(20));release=await updater.CheckAsync(timeout.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(40));release=await updater.CheckAsync(timeout.Token,UpdateStatus);
             }
             if(closing||IsDisposed)return;
             if(release==null){
@@ -146,14 +146,30 @@ public sealed class MainForm : Form
             if(setup==null)throw new InvalidOperationException("설치 프로그램 실행 실패");
             launched=true;closing=true;Close();
         }catch(OperationCanceledException){
-            if(!closing){UpdateStatus("업데이트 취소 또는 시간 초과");if(manual)MessageBox.Show(updateStatus,"업데이트");}
-        }catch(Exception){
-            if(!closing){UpdateStatus("업데이트 확인 또는 검증 실패 · 기존 버전 유지");if(manual)MessageBox.Show(updateStatus+"\n트레이 메뉴 또는 GitHub 릴리스에서 다시 확인하세요.","업데이트");}
+            if(!closing){UpdateStatus(operation.IsCancellationRequested?"업데이트 취소":"업데이트 시간 초과 · 기존 버전 유지");if(manual&&!operation.IsCancellationRequested)ShowUpdateFailure(updateStatus);}
+        }catch(Exception e){
+            if(!closing){
+                UpdateStatus(UpdateClient.ErrorDetail(e)+" · 기존 버전 유지");
+                if(manual)ShowUpdateFailure(updateStatus);
+            }
         }finally{
             if(!launched&&installer!=null){try{Directory.Delete(Path.GetDirectoryName(installer)!,true);}catch{}}
             checkingUpdate=false;
             if(manual){pending=null;active=false;Send("busy",false);}
         }
+    }
+    void ShowUpdateFailure(string message)
+    {
+        using var dialog=new Form{Text="업데이트 실패",ClientSize=new Size(470,195),StartPosition=FormStartPosition.CenterScreen,
+            MaximizeBox=false,MinimizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog,ShowInTaskbar=false,AutoScaleMode=AutoScaleMode.Dpi};
+        var panel=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=2,ColumnCount=1,Padding=new Padding(12)};
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent,100));panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var detail=new TextBox{Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.Vertical,Text=message+"\r\n공식 GitHub 릴리스에서 설치파일 및 SHA-256 파일을 확인할 수 있습니다."};
+        var buttons=new FlowLayoutPanel{FlowDirection=FlowDirection.RightToLeft,AutoSize=true,Dock=DockStyle.Fill};
+        var close=new Button{Text="닫기",DialogResult=DialogResult.Cancel,AutoSize=true};
+        var download=new Button{Text="GitHub 다운로드",DialogResult=DialogResult.OK,AutoSize=true};
+        buttons.Controls.Add(close);buttons.Controls.Add(download);panel.Controls.Add(detail);panel.Controls.Add(buttons);dialog.Controls.Add(panel);dialog.CancelButton=close;
+        if(dialog.ShowDialog()==DialogResult.OK)Process.Start(new ProcessStartInfo(UpdateClient.ReleasesPage){UseShellExecute=true});
     }
     void SetStartInTray(bool value)
     {
