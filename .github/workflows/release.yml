@@ -101,4 +101,4 @@ jobs:
           fi
           cd dist
           sha256sum -c "ScreenWatchAI_${tag}_Setup.exe.sha256"
-          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. Includes tray startup, income/asset applied-amount analysis and verified release update support." --latest
+          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. See CHANGELOG.md for changes. This release includes the income/asset report heading totals and verified update support." --latest

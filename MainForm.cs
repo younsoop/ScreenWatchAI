@@ -455,7 +455,8 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 geminiStatus=routed.Provider=="gemini"?"Gemini 분석 성공 · 호출 전 결제 미연결 확인":routed.Fallback.Split(" → ")[0];
                 Send("geminiStatus",geminiStatus);
             }
-            Send("result",new{text=routed.Text,templateId=t?.Id,fields,provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
+            var output=fields.Length==0?IncomeAssetReport.Format(routed.Text):routed.Text;
+            Send("result",new{text=output,templateId=t?.Id,fields,provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
             store.Log(task,routed.Provider,t?.Id);State();
         }finally{pending.Dispose();pending=null;active=false;Send("busy",false);}
     }

@@ -140,6 +140,24 @@ foreach(var taskName in defaults.Keys){
 }
 var fieldPrompt=AnalysisGuides.BuildPrompt("사용자 지정 지침",["금융재산","근로소득"]);
 Assert(fieldPrompt.Contains("반영금액이 빈칸이면 다른 열의 값이나 0으로 대체하지 말고")&&fieldPrompt.Contains("미기재 또는 확인 불가인 항목의 JSON 값은 빈 문자열")&&fieldPrompt.Contains(JsonSerializer.Serialize(new[]{"금융재산","근로소득"})),"income template prompt retains field keys and blank handling");
+// Synthetic extraction output: test the actual formatter, not just the prompt.
+var syntheticReport="""
+{"type":"income_asset_report","tables":[{"groups":[
+{"kind":"assets","total":"3000","complete":true,"items":[{"name":"일반재산","amount":"2000"},{"name":"금융재산","amount":"1000"}]},
+{"kind":"income","total":null,"complete":true,"items":[{"name":"근로소득","amount":"미기재"},{"name":"재산소득","amount":"100"},{"name":"기타소득","amount":"200"}]},
+{"kind":"deductions","total":"450","complete":true,"items":[{"name":"소득공제","amount":"50"},{"name":"일반재산공제","amount":"400"}]}]}],"otherText":""}
+""";
+var incomeReport=IncomeAssetReport.Format(syntheticReport);
+Assert(incomeReport.StartsWith("1. 소득 내역 : 300원")&&incomeReport.Contains("2. 재산 내역 : 3,000원")&&incomeReport.Contains("3. 공제 내역 : 450원"),"report headings show grouped totals in requested order");
+Assert(incomeReport.Contains("- 근로소득: 미기재")&&incomeReport.Contains("확인된 금액의 소계")&&!incomeReport.Contains("- 재산 합계")&&!incomeReport.Contains("- 공제 합계"),"report blank remains blank, no duplicate total rows");
+Assert(IncomeAssetReport.Format(syntheticReport.Replace("\"total\":\"3000\"","\"total\":\"3500\"")).Contains("2. 재산 내역 : 3,500원")&&IncomeAssetReport.Format(syntheticReport.Replace("\"total\":\"3000\"","\"total\":\"3500\"")).Contains("일치하지 않습니다"),"source total takes priority and discrepancy reported");
+Assert(IncomeAssetReport.Format(syntheticReport.Replace("\"total\":\"450\"","\"total\":\"미기재\"")).Contains("3. 공제 내역 : 미기재"),"blank source total not replaced by child sum");
+Assert(IncomeAssetReport.Format(syntheticReport.Replace("\"amount\":\"미기재\"","\"amount\":\"0\"")).Contains("- 근로소득: 0원"),"actual zero remains zero");
+Assert(IncomeAssetReport.Format(syntheticReport.Replace("\"name\":\"금융재산\"","\"name\":\"일반재산\"")).StartsWith("소득·재산 표 구조를 확인하지 못했습니다"),"duplicate children rejected");
+Assert(IncomeAssetReport.Format(syntheticReport.Replace("\"name\":\"금융재산\"","\"name\":\"재산 합계\"")).StartsWith("소득·재산 표 구조를 확인하지 못했습니다"),"group total as item rejected");
+Assert(IncomeAssetReport.Format("```json\n"+syntheticReport+"\n```")==incomeReport,"fenced table response");
+Assert(IncomeAssetReport.Format("일반 이미지 분석 결과")=="일반 이미지 분석 결과"&&IncomeAssetReport.Format("{\"결과\":\"일반\"}")=="{\"결과\":\"일반\"}","other analysis unchanged");
+Assert(AnalysisGuides.BuildPrompt("요약",[]).Contains(IncomeAssetReport.Marker)&&!fieldPrompt.Contains(IncomeAssetReport.Marker),"structured extraction only without mapped template fields");
 // Tray-first startup preferences migrate naturally from earlier JSON.
 var oldTraySettings=JsonSerializer.Deserialize<Settings>("{}")!;
 Assert(oldTraySettings.StartInTray,"older settings default to tray startup");
