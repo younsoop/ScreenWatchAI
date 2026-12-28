@@ -1,0 +1,11 @@
+bin/
+obj/
+release-output/
+Data/
+*.user
+*.log
+*.dpapi
+settings.json
+
+dist/
+*.zip
