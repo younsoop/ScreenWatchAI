@@ -87,8 +87,9 @@ templateDrop.addEventListener("drop",e=>{
 function setBusy(value){busy=value;all("button,input,textarea,select").forEach(e=>{if(!["cancel","toggle","lockQuick","opacityQuick"].includes(e.id))e.disabled=value;});$("cancel").hidden=!value;$("analyzeLabel").textContent=value?"처리 중":"분석";if(!value&&autoPending)scheduleAuto();}
 function row(table,values,click){const tr=document.createElement("tr");values.forEach(v=>{const td=document.createElement("td");td.textContent=v??"";tr.append(td);});if(click){tr.className="selectable";tr.addEventListener("click",click);}table.append(tr);return tr;}
 function option(value,label){const o=document.createElement("option");o.value=value;o.textContent=label;return o;}
-function ext(t){return t.path.split(".").pop().toUpperCase();}
-function supported(t){return ["HWPX","XLSX","XLSM","DOCX"].includes(ext(t));}
+function isDirect(t){return typeof t?.directText==="string";}
+function ext(t){return isDirect(t)?"직접 입력":t.path.split(".").pop().toUpperCase();}
+function supported(t){return isDirect(t)||["HWPX","XLSX","XLSM","DOCX"].includes(ext(t));}
 function renderState(p){const prev=state;state=p.settings;renderWindowPrefs(state);$("autoUpdate").checked=state.checkUpdatesOnStart!==false;$("appVersion").textContent="v"+(p.version||"");$("updateStatus").textContent=p.updateStatus||"업데이트 확인 대기";
  $("lawKeyStatus").textContent=p.lawKeyRegistered?"OC 암호화 등록됨":"OC 미등록";
  $("korDocStatus").textContent=p.korDocAvailable?"KorDoc 패키지 설치 확인됨":"KorDoc 미설치";
@@ -104,7 +105,24 @@ $("geminiModel").value=state.geminiModel||"gemini-3.1-flash-lite";$("geminiStatu
  if(selectedTemplate&&!state.templates.some(t=>t.id===selectedTemplate)){selectedTemplate="";$("detailActions").hidden=true;$("detail").textContent="서식을 선택하세요.";}
  prefsLoaded=true;
 }
-function showDetail(id){const t=state.templates.find(x=>x.id===id);if(!t)return;selectedTemplate=id;$("detail").textContent=t.name+" · "+ext(t)+"\n"+t.path;$("keywords").value=t.keywords;$("detailActions").hidden=false;$("scanResult").textContent="";}
+function showDetail(id){const t=state.templates.find(x=>x.id===id);if(!t)return;selectedTemplate=id;$("detail").textContent=t.name+" · "+ext(t)+(isDirect(t)?"\n"+t.directText:"\n"+t.path);$("keywords").value=t.keywords;$("detailActions").hidden=false;$("directEdit").hidden=!isDirect(t);$("scanResult").textContent="";}
+let editingDirect="";
+function templateMode(direct){
+ $("templateDrop").hidden=direct;$("directTemplateEditor").hidden=!direct;
+ for(const [id,on] of [["fileTemplateMode",!direct],["directTemplateMode",direct]]){$(id).classList.toggle("chosen",on);$(id).setAttribute("aria-pressed",String(on));}
+}
+function editDirect(t=null){
+ editingDirect=t?.id||"";$("directName").value=t?.name||"";$("directKeywords").value=t?.keywords||"";$("directGuide").value=t?.directGuide||"";$("directText").value=t?.directText||"";
+ $("directEditorTitle").textContent=editingDirect?"직접 입력 서식 수정":"직접 입력 서식 등록";$("directSave").textContent=editingDirect?"수정 저장":"서식 등록";
+ templateMode(true);$("directName").focus();
+}
+$("fileTemplateMode").onclick=()=>templateMode(false);
+$("directTemplateMode").onclick=()=>{templateMode(true);$("directName").focus();};
+$("directNew").onclick=()=>{if(confirm("입력 중인 내용을 지우고 새 서식을 작성할까요?"))editDirect();};
+$("directCancel").onclick=()=>templateMode(false);
+$("directEdit").onclick=()=>{const t=state.templates.find(x=>x.id===selectedTemplate);if(isDirect(t))editDirect(t);};
+$("directSave").onclick=()=>{const name=$("directName").value.trim(),text=$("directText").value;if(!name||!text.trim()){status("서식명과 출력 형식을 입력하세요.",true);return;}
+ send("saveDirectTemplate",{id:editingDirect,name,text,keywords:$("directKeywords").value,guide:$("directGuide").value});};
 $("keywordSave").onclick=()=>send("templateKeywords",{id:selectedTemplate,keywords:$("keywords").value});
 $("scan").onclick=()=>send("fields",{id:selectedTemplate});
 $("deleteTemplate").onclick=()=>{if(confirm("서식 등록만 해제합니다. 원본 파일은 유지됩니다."))send("removeTemplate",{id:selectedTemplate});};
@@ -156,8 +174,12 @@ $("cancel").onclick=()=>send("cancel");
 $("copy").onclick=()=>send("copy",{text:$("result").value});
 $("save").onclick=()=>send("save",{text:$("result").value});
 $("fill").onclick=()=>{if(!resultTemplate||!fields.length)return;const values=Object.fromEntries([...$("mappedFields").querySelectorAll("textarea")].map(x=>[x.dataset.field,x.value]));if(confirm("확인한 항목값을 새 서식 파일로 저장할까요?"))send("fill",{id:resultTemplate,values});};
-function displayResult(p){$("routeDetails").hidden=!p.fallback;$("routeTrace").textContent=p.fallback?p.fallback+" → Ollama ("+p.model+")":"";if(p.provider)$("providerStatus").textContent=(p.provider==="gemini"?"Gemini":"Ollama")+" · "+(p.model||"");$("result").value=p.text;resultTemplate=p.templateId;fields=p.fields||[];$("mappedFields").replaceChildren();$("fill").hidden=!(resultTemplate&&fields.length);let result={};try{result=JSON.parse(p.text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g,""));}catch{if(fields.length)status("AI의 항목 JSON을 읽지 못했습니다. 아래 항목값을 직접 확인·입력하세요.",true);}
- fields.forEach(f=>{const l=document.createElement("label");l.textContent=f;const text=document.createElement("textarea");text.rows=2;text.dataset.field=f;text.value=p.values?.[f]??(typeof result?.[f]==="string"?result[f]:"");l.append(text);$("mappedFields").append(l);});}
+function displayResult(p){$("routeDetails").hidden=!p.fallback;$("routeTrace").textContent=p.fallback?p.fallback+" → Ollama ("+p.model+")":"";if(p.provider)$("providerStatus").textContent=(p.provider==="gemini"?"Gemini":"Ollama")+" · "+(p.model||"");$("result").value=p.text;resultTemplate=p.templateId;fields=p.fields||[];$("mappedFields").replaceChildren();$("fill").hidden=!(resultTemplate&&fields.length&&!p.directParts);$("result").readOnly=!!p.directParts;let result={};try{if(!p.directParts)result=JSON.parse(p.text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g,""));}catch{if(fields.length)status("AI의 항목 JSON을 읽지 못했습니다. 아래 항목값을 직접 확인·입력하세요.",true);}
+ fields.forEach(f=>{const l=document.createElement("label");l.textContent=f;const text=document.createElement("textarea");text.rows=2;text.dataset.field=f;text.value=p.values?.[f]??(typeof result?.[f]==="string"?result[f]:"");if(p.directParts)text.addEventListener("input",()=>renderDirectResult(p.directParts));l.append(text);$("mappedFields").append(l);});}
+function renderDirectResult(parts){
+ const values=new Map([...$("mappedFields").querySelectorAll("textarea")].map(x=>[x.dataset.field,x.value]));
+ $("result").value=parts.map(p=>p.field==null?p.text:(values.get(p.field)?.trim()?values.get(p.field):"[확인 필요]")).join("");
+}
 function snapshot(){if(recentIndex>=0&&recent[recentIndex]){recent[recentIndex].text=$("result").value;recent[recentIndex].values=Object.fromEntries([...$("mappedFields").querySelectorAll("textarea")].map(x=>[x.dataset.field,x.value]));}}
 function updateCount(){$("resultCount").textContent=recent.length?(recentIndex+1)+" / "+recent.length:"0 / 0";}
 function result(p){snapshot();recent.push(p);if(recent.length>20)recent.shift();recentIndex=recent.length-1;displayResult(p);updateCount();changePage("write");}
@@ -177,4 +199,4 @@ function renderModels(payload){
  if(payload.complete){modelsLoaded=true;$("modelList").closest("details").open=true;}
 }
 new ResizeObserver(()=>{if(page==="write"&&mode!=="mini"&&!start)requestAnimationFrame(drawCanvas);}).observe($("canvasWrap"));
-if(bridge){bridge.addEventListener("message",e=>{const {type,data}=e.data;switch(type){case "state":renderState(data);break;case "startupView":setView(data);if($("templateSelect").value)selectTemplate();break;case "windowPrefs":renderWindowPrefs(data);break;case "templateRegistration":$("registrationStatus").textContent="등록 "+data.added+"개 · 중복 "+data.duplicate+"개 · 미지원/오류 "+data.invalid+"개";break;case "templateConfirmed":$("templateSelect").value=data.id;state.lastTemplateId=data.id;$("templateReason").hidden=false;$("templateReason").textContent=data.id?"확인한 서식으로 분석합니다.":"기본 보고서로 분석합니다.";$("fieldInfo").textContent=data.fields.join(" · ");break;case "autoUpdate":state.checkUpdatesOnStart=data;$("autoUpdate").checked=data;break;case "updateStatus":$("updateStatus").textContent=data;break;case "startInTray":state.startInTray=data;$("startInTray").checked=data;break;case "lawKey":$("lawKeyStatus").textContent=data?"OC 암호화 등록됨":"OC 미등록";break;case "korDocAvailable":$("korDocStatus").textContent=data?"KorDoc 패키지 설치 확인됨":"KorDoc 미설치";break;case "lawResults":showLaws(data);break;case "images":images=data;renderImages();break;case "captured":changePage("write");imageIndex=Math.max(0,images.length-1);renderImages();if(state.autoAnalysis){autoPending=true;scheduleAuto();}break;case "busy":setBusy(data);break;case "status":status(data);break;case "geminiStatus":$("geminiStatus").textContent=data;break;case "keyRegistered":$("keyStatus").textContent=data?"암호화 키 등록됨":"API 키 미등록";break;case "error":status(data,true);if(page==="settings")$("modelInfo").textContent=data;break;case "models":renderModels(data);break;case "fields":{const msg=data.length?data.join(" · "):"명시적으로 지정한 입력 항목 없음";$("fieldInfo").textContent=msg;$("scanResult").textContent=msg;break;}case "result":result(data);$("providerStatus").textContent=(data.provider==="gemini"?"Gemini": "Ollama")+" · "+(data.model||"");status(data.fallback?"Ollama 대체 분석 완료 · AI 연계 내역에서 전환 사유 확인":"분석 완료 · 결과를 검토하고 저장하세요.");break;}});send("ready");status("준비");}else status("UI 미리보기 · 실제 기능은 Windows 프로그램에서 실행됩니다.");
+if(bridge){bridge.addEventListener("message",e=>{const {type,data}=e.data;switch(type){case "state":renderState(data);break;case "startupView":setView(data);if($("templateSelect").value)selectTemplate();break;case "windowPrefs":renderWindowPrefs(data);break;case "templateRegistration":$("registrationStatus").textContent="등록 "+data.added+"개 · 중복 "+data.duplicate+"개 · 미지원/오류 "+data.invalid+"개";break;case "directTemplateSaved":editDirect(state.templates.find(x=>x.id===data.id));showDetail(data.id);break;case "templateConfirmed":$("templateSelect").value=data.id;state.lastTemplateId=data.id;$("templateReason").hidden=false;$("templateReason").textContent=data.id?"확인한 서식으로 분석합니다.":"기본 보고서로 분석합니다.";$("fieldInfo").textContent=data.fields.join(" · ");break;case "autoUpdate":state.checkUpdatesOnStart=data;$("autoUpdate").checked=data;break;case "updateStatus":$("updateStatus").textContent=data;break;case "startInTray":state.startInTray=data;$("startInTray").checked=data;break;case "lawKey":$("lawKeyStatus").textContent=data?"OC 암호화 등록됨":"OC 미등록";break;case "korDocAvailable":$("korDocStatus").textContent=data?"KorDoc 패키지 설치 확인됨":"KorDoc 미설치";break;case "lawResults":showLaws(data);break;case "images":images=data;renderImages();break;case "captured":changePage("write");imageIndex=Math.max(0,images.length-1);renderImages();if(state.autoAnalysis){autoPending=true;scheduleAuto();}break;case "busy":setBusy(data);break;case "status":status(data);break;case "geminiStatus":$("geminiStatus").textContent=data;break;case "keyRegistered":$("keyStatus").textContent=data?"암호화 키 등록됨":"API 키 미등록";break;case "error":status(data,true);if(page==="settings")$("modelInfo").textContent=data;break;case "models":renderModels(data);break;case "fields":{const msg=data.length?data.join(" · "):"명시적으로 지정한 입력 항목 없음";$("fieldInfo").textContent=msg;$("scanResult").textContent=msg;break;}case "result":result(data);$("providerStatus").textContent=(data.provider==="gemini"?"Gemini": "Ollama")+" · "+(data.model||"");status(data.needsReview?"일부 항목 확인 필요 · 아래 항목 값을 확인·수정하세요.":data.fallback?"Ollama 대체 분석 완료 · AI 연계 내역에서 전환 사유 확인":"분석 완료 · 결과를 검토하고 저장하세요.",!!data.needsReview);break;}});send("ready");status("준비");}else status("UI 미리보기 · 실제 기능은 Windows 프로그램에서 실행됩니다.");

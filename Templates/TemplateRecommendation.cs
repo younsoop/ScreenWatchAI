@@ -16,11 +16,11 @@ public static class TemplateRecommendation
         foreach(var t in templates){
             try{
                 if(string.IsNullOrWhiteSpace(t.Id)||result.Any(x=>x.Id==t.Id)||
-                   !TemplateService.Supported.Contains(Path.GetExtension(t.Path).ToLowerInvariant())||
-                   !File.Exists(t.Path)||Store.HashFile(t.Path)!=t.Hash){excluded++;continue;}
-                var fields=TemplateService.Scan(t.Path);
+                   (!t.IsDirect&&(!TemplateService.Supported.Contains(Path.GetExtension(t.Path).ToLowerInvariant())||
+                   !File.Exists(t.Path)||Store.HashFile(t.Path)!=t.Hash))){excluded++;continue;}
+                var fields=TemplateService.Scan(t);
                 if(fields.Length==0){excluded++;continue;}
-                result.Add(new(t.Id,t.Name,Path.GetExtension(t.Path),t.Keywords,fields));
+                result.Add(new(t.Id,t.Name,t.IsDirect?"직접 입력":Path.GetExtension(t.Path),t.Keywords,fields));
             }catch(Exception){excluded++;}
         }
         return new(result.ToArray(),excluded);

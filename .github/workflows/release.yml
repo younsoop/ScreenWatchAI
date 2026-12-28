@@ -1,7 +1,7 @@
 name: Windows build and release
 on:
   push:
-    branches: [main]
+    branches: [main, "verify/**"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -129,4 +129,4 @@ jobs:
           test "$manifest_tag" = "$tag"
           test "$manifest_hash" = "$(sha256sum "ScreenWatchAI_${tag}_Setup.exe" | cut -d' ' -f1)"
           test "$manifest_size" = "$(stat -c%s "ScreenWatchAI_${tag}_Setup.exe")"
-          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" "ScreenWatchAI-update.json" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. See CHANGELOG.md for changes. This release includes scrolling capture, template drag and drop, and graceful installer shutdown." --latest
+          gh release create "$tag" "ScreenWatchAI_${tag}_Setup.exe" "ScreenWatchAI_${tag}_Setup.exe.sha256" "ScreenWatchAI_${tag}_Source.zip" "ScreenWatchAI-update.json" --target "$GITHUB_SHA" --title "ScreenWatch AI $tag" --notes "Windows build, offline tests and install/uninstall smoke test passed. See CHANGELOG.md for changes. This release includes direct-entry templates, file templates and single-brace placeholders." --latest

@@ -435,11 +435,18 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 using(var d=new OpenFileDialog{Filter="서식|*.hwpx;*.xlsx;*.xlsm;*.docx;*.hwp;*.xls;*.pdf",Multiselect=true})
                     if(d.ShowDialog(this)==DialogResult.OK)RegisterTemplates(d.FileNames);
                 break;
+            case "saveDirectTemplate":
+                {var id=Str(p,"id");var existing=Template(id);
+                if(id.Length>0&&(existing==null||!existing.IsDirect))throw new InvalidOperationException("수정할 직접 입력 서식이 없습니다.");
+                var item=DirectTemplateService.Create(existing?.Id??Guid.NewGuid().ToString("N"),Str(p,"name"),Str(p,"keywords"),Str(p,"guide"),Str(p,"text"));
+                if(existing==null)store.Data.Templates.Add(item);
+                else store.Data.Templates[store.Data.Templates.IndexOf(existing)]=item;
+                store.Save();State();Send("directTemplateSaved",new{id=item.Id});Send("status","직접 입력 서식 저장 완료");break;}
             case "removeTemplate":store.Data.Templates.RemoveAll(t=>t.Id==Str(p,"id"));if(Template(store.Data.LastTemplateId)==null)store.Data.LastTemplateId="";store.Save();State();break;
             case "templateKeywords":
                 {var t=Template(Str(p,"id"));if(t!=null){store.Data.Templates[store.Data.Templates.IndexOf(t)]=t with{Keywords=Str(p,"keywords")};store.Save();State();}break;}
             case "fields":
-                {var t=Template(Str(p,"id"));Send("fields",t==null?Array.Empty<string>():TemplateService.Scan(t.Path));break;}
+                {var t=Template(Str(p,"id"));Send("fields",t==null?Array.Empty<string>():TemplateService.Scan(t));break;}
             case "clearHistory":store.Data.History.Clear();store.Save();State();break;
             case "copy":{var s=Str(p,"text");if(s.Length>0)Clipboard.SetText(s);Send("status","복사 완료");break;}
             case "analyze":await Analyze(p);break;
@@ -449,7 +456,7 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 if(d.ShowDialog(this)!=DialogResult.OK)break;if(File.Exists(d.FileName))throw new InvalidOperationException("새 파일명을 지정하세요.");
                 var suffix=Path.GetExtension(d.FileName).ToLowerInvariant();if(suffix==".docx")TemplateService.NewDocx(d.FileName,text);else if(suffix==".txt")File.WriteAllText(d.FileName,text,new System.Text.UTF8Encoding(true));else throw new InvalidOperationException("TXT 또는 DOCX를 선택하세요.");Send("status","저장 완료");break;}
             case "fill":
-                {var t=Template(Str(p,"id"))??throw new InvalidOperationException("서식을 선택하세요.");var fields=p.GetProperty("values").Deserialize<Dictionary<string,string>>()??new();var ext=Path.GetExtension(t.Path);
+                {var t=Template(Str(p,"id"))??throw new InvalidOperationException("서식을 선택하세요.");var fields=p.GetProperty("values").Deserialize<Dictionary<string,string>>()??new();if(t.IsDirect)throw new InvalidOperationException("직접 입력 서식은 결과 복사 또는 파일 저장을 이용하세요.");var ext=Path.GetExtension(t.Path);
                 using var d=new SaveFileDialog{Filter=$"서식 파일|*{ext}",DefaultExt=ext,FileName=t.Name+"_작성",OverwritePrompt=true};
                 if(d.ShowDialog(this)==DialogResult.OK){TemplateService.Fill(t,d.FileName,fields);Send("status","서식 저장 완료");}break;}
         }
@@ -576,13 +583,15 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
             }
             var t=Template(id);
             if(id.Length>0&&t==null)throw new InvalidOperationException("선택한 서식을 다시 등록하세요.");
-            string[] fields=t==null?[]:TemplateService.Scan(t.Path);
-            if(recommended&&t!=null&&(Store.HashFile(t.Path)!=t.Hash||fields.Length==0))
+            string[] fields=t==null?[]:TemplateService.Scan(t);
+            if(recommended&&t!=null&&((!t.IsDirect&&Store.HashFile(t.Path)!=t.Hash)||fields.Length==0))
                 throw new InvalidOperationException("선택한 서식이 변경되었거나 입력 항목이 없습니다. 다시 등록하세요.");
             if(recommended){
                 store.Data.LastTemplateId=id;store.Save();
                 Send("templateConfirmed",new{id,fields});
             }
+            if(t?.IsDirect==true&&fields.Length==0)throw new InvalidOperationException("직접 입력 서식에 입력 항목이 없습니다.");
+            if(t?.IsDirect==true&&!string.IsNullOrWhiteSpace(t.DirectGuide))guide+="\n[선택 서식의 분석 지침]\n"+t.DirectGuide;
             var prompt=AnalysisGuides.BuildPrompt(guide,fields);
             var routed=await AnalysisRouter.Run(provider,gemModel,
                 async token=>{
@@ -605,8 +614,15 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 geminiStatus=routed.Provider=="gemini"?"Gemini 분석 성공 · 호출 전 결제 미연결 확인":routed.Fallback.Split(" → ")[0];
                 Send("geminiStatus",geminiStatus);
             }
-            var output=fields.Length==0?IncomeAssetReport.Format(routed.Text):routed.Text;
-            Send("result",new{text=output,templateId=t?.Id,fields,provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
+            if(t?.IsDirect==true){
+                var parts=DirectTemplateService.Parts(t.DirectText!);
+                var parsed=DirectTemplateService.Parse(routed.Text,fields);
+                var output=DirectTemplateService.Render(parts,parsed.Values);
+                Send("result",new{text=output,templateId=t.Id,fields,values=parsed.Values,directParts=parts,needsReview=parsed.NeedsReview,provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
+            }else{
+                var output=fields.Length==0?IncomeAssetReport.Format(routed.Text):routed.Text;
+                Send("result",new{text=output,templateId=t?.Id,fields,provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
+            }
             store.Log(task,routed.Provider,t?.Id);State();
         }finally{pending.Dispose();pending=null;active=false;Send("busy",false);}
     }

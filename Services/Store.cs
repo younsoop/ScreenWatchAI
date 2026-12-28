@@ -3,7 +3,13 @@ using System.Text;
 using System.Text.Json;
 
 namespace ScreenWatchAI.Services;
-public record TemplateItem(string Id, string Name, string Path, string Hash, string Keywords);
+public record TemplateItem(string Id, string Name, string Path, string Hash, string Keywords)
+{
+    public string? DirectText { get; init; }
+    public string DirectGuide { get; init; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsDirect => DirectText is not null;
+}
 public record HistoryItem(DateTime At, string Task, string Provider, string? TemplateId);
 public sealed class Settings
 {

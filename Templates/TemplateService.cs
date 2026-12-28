@@ -7,8 +7,8 @@ using ScreenWatchAI.Services;
 namespace ScreenWatchAI.Templates;
 public static partial class TemplateService
 {
-    [GeneratedRegex(@"\{\{([\p{L}\p{N}_ .()-]{1,80})\}\}")]
-    private static partial Regex Tokens();
+    [GeneratedRegex(@"(?<!\{)(?:\{\{(?<field>[\p{L}\p{N}_ .()-]{1,80})\}\}|\{(?<field>[\p{L}\p{N}_ .()-]{1,80})\})(?!\})")]
+    internal static partial Regex Tokens();
     public static readonly string[] Supported = [".hwpx",".docx",".xlsx",".xlsm"];
     static bool Target(string name,string ext)=>ext switch {
         ".hwpx"=>Regex.IsMatch(name,@"^Contents/section\d+\.xml$"),
@@ -23,16 +23,18 @@ public static partial class TemplateService
         using var stream=entry.Open();using var reader=XmlReader.Create(stream,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=32*1024*1024});
         return XDocument.Load(reader,LoadOptions.PreserveWhitespace);
     }
+    public static string[] Scan(TemplateItem item)=>item.IsDirect?DirectTemplateService.Fields(item.DirectText!):Scan(item.Path);
     public static string[] Scan(string path)
     {
         var ext=Path.GetExtension(path).ToLowerInvariant();
         if(!Supported.Contains(ext))return [];
         using var zip=ZipFile.OpenRead(path);
         return zip.Entries.Where(e=>Target(e.FullName,ext)).SelectMany(e=>TextElements(Read(e),ext))
-            .SelectMany(e=>Tokens().Matches(e.Value).Cast<Match>()).Select(m=>m.Groups[1].Value).Distinct().ToArray();
+            .SelectMany(e=>Tokens().Matches(e.Value).Cast<Match>()).Select(m=>m.Groups["field"].Value).Distinct().ToArray();
     }
     public static void Fill(TemplateItem item,string destination,Dictionary<string,string> values)
     {
+        if(item.IsDirect)throw new InvalidOperationException("직접 입력 서식은 결과 복사 또는 파일 저장을 이용하세요.");
         if(Store.HashFile(item.Path)!=item.Hash)throw new InvalidOperationException("원본 서식이 변경되었습니다. 다시 등록하세요.");
         if(string.Equals(Path.GetFullPath(item.Path),Path.GetFullPath(destination),StringComparison.OrdinalIgnoreCase)||
             Path.GetExtension(item.Path).ToLowerInvariant()!=Path.GetExtension(destination).ToLowerInvariant())
@@ -47,7 +49,7 @@ public static partial class TemplateService
                 foreach(var entry in zip.Entries.Where(e=>Target(e.FullName,ext)).ToArray()){
                     var doc=Read(entry);bool changed=false;
                     foreach(var t in TextElements(doc,ext)){
-                        var before=t.Value;var after=Tokens().Replace(before,m=>values[m.Groups[1].Value]);
+                        var before=t.Value;var after=Tokens().Replace(before,m=>values[m.Groups["field"].Value]);
                         if(before==after)continue;t.Value=after;changed=true;
                     }
                     if(!changed)continue;

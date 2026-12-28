@@ -96,3 +96,5 @@ footer .windowControl,#cancel{min-height:22px;max-height:22px;flex-shrink:0}
 @media(max-width:480px){.minibar button{padding:3px 4px;gap:2px}.minibar select{width:80px}.minibar .ico{width:14px;height:14px}.minibar button.compactIcon{min-width:26px}.guideRow{grid-template-columns:64px minmax(0,1fr) auto}}
 
 .register.dropActive{border-color:#1d4ed8;background:#e9f2ff}#registrationStatus:empty{display:none}
+
+.templateModes{margin:0 0 7px}.templateModes button{flex:1;min-height:32px}#directTemplateEditor{margin-bottom:8px}#detail{white-space:pre-wrap;max-height:190px;overflow:auto;overflow-wrap:anywhere}#directText{min-height:120px}#result[readonly]{background:#fbfcff}

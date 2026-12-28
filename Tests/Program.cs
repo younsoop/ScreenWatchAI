@@ -23,7 +23,7 @@ Assert(!OllamaClient.Classify(tag.RootElement,remote.RootElement).Allowed,"remot
 var dir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
 try{
  var src=Path.Combine(dir,"original.docx");var dst=Path.Combine(dir,"new.docx");
- TemplateService.NewDocx(src,"회의 결과\n{{제목}}\n{{내용}}");
+ TemplateService.NewDocx(src,"회의 결과\n{제목}\n{{내용}}");
  var hash=Store.HashFile(src);
  var item=new TemplateItem("test","test",src,hash,"");
  Assert(TemplateService.Scan(src).SequenceEqual(new[]{"제목","내용"}),"explicit fields");
@@ -159,6 +159,25 @@ Assert(IncomeAssetReport.Format(syntheticReport.Replace("\"name\":\"금융재산
 Assert(IncomeAssetReport.Format("```json\n"+syntheticReport+"\n```")==incomeReport,"fenced table response");
 Assert(IncomeAssetReport.Format("일반 이미지 분석 결과")=="일반 이미지 분석 결과"&&IncomeAssetReport.Format("{\"결과\":\"일반\"}")=="{\"결과\":\"일반\"}","other analysis unchanged");
 Assert(AnalysisGuides.BuildPrompt("요약",[]).Contains(IncomeAssetReport.Marker)&&!fieldPrompt.Contains(IncomeAssetReport.Marker),"structured extraction only without mapped template fields");
+// Direct template: single braces and backward-compatible double braces, fixed literals, no recursion.
+var direct=DirectTemplateService.Create("direct","소득 내역","금액","반영금액만","1. 소득 내역 : {합계}원\n- {항목} / {{항목}} / {누락}");
+var directFields=TemplateService.Scan(direct);
+Assert(directFields.SequenceEqual(new[]{"합계","항목","누락"}),"direct fields distinct and legacy braces");
+var directParsed=DirectTemplateService.Parse("""{"합계":"0","항목":"{합계}","누락":""}""",directFields);
+Assert(directParsed.NeedsReview&&DirectTemplateService.Render(DirectTemplateService.Parts(direct.DirectText!),directParsed.Values)=="1. 소득 내역 : 0원\n- {합계} / {합계} / [확인 필요]","fixed format, zero, repeated fields, no recursive replacement");
+Assert(DirectTemplateService.Parse("invalid",directFields).NeedsReview&&DirectTemplateService.Parse("""{"합계":12}""",directFields).Values["합계"]=="","invalid or non-string values need review");
+Assert(!DirectTemplateService.Parse("""{"합계":"1","항목":"2","누락":"3"}""",directFields).NeedsReview,"complete direct response");
+Throws(()=>DirectTemplateService.Create("bad","빈 서식","","","{}"),"empty placeholder rejected");
+Throws(()=>DirectTemplateService.Create("bad","빈 서식","","","{{{항목}}}"),"triple braces rejected");
+Throws(()=>DirectTemplateService.Create("bad","","","","{항목}"),"empty name rejected");
+var restoredDirect=JsonSerializer.Deserialize<TemplateItem>(JsonSerializer.Serialize(direct))!;
+Assert(restoredDirect.IsDirect&&restoredDirect.DirectText==direct.DirectText&&restoredDirect.DirectGuide=="반영금액만","direct settings roundtrip");
+var oldTemplate=JsonSerializer.Deserialize<TemplateItem>("""{"Id":"old","Name":"old","Path":"x.docx","Hash":"h","Keywords":""}""")!;
+Assert(!oldTemplate.IsDirect,"legacy template JSON migration");
+var directCatalog=TemplateRecommendation.Collect([direct]);
+Assert(directCatalog.Candidates.Length==1&&directCatalog.Candidates[0].Kind=="직접 입력"&&directCatalog.Candidates[0].Fields.SequenceEqual(directFields),"direct template recommended without file");
+Assert(!TemplateRecommendation.Prompt(directCatalog.Candidates,"정리","").Contains(direct.DirectText!),"direct recommendation uses metadata only");
+
 // Local template recommendation: catalogue validation and strict model-id matching.
 var recDir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(recDir);
