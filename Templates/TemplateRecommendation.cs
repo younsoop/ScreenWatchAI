@@ -25,6 +25,11 @@ public static class TemplateRecommendation
         }
         return new(result.ToArray(),excluded);
     }
+    public static string AutomaticChoice(Catalog catalog,Suggestion suggestion,string preferred)
+    {
+        if(catalog.Candidates.Any(c=>c.Id==suggestion.Id))return suggestion.Id;
+        return catalog.Candidates.Any(c=>c.Id==preferred)?preferred:"";
+    }
     static string Clip(string? value,int max)
     {
         var s=new string((value??"").Where(c=>!char.IsControl(c)).ToArray()).Trim();

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ScreenWatchAI.AI;
 
 namespace ScreenWatchAI.Services;
 public record TemplateItem(string Id, string Name, string Path, string Hash, string Keywords)
@@ -29,7 +30,15 @@ public sealed class Settings
     public string LastView { get; set; } = "mini";
     public string LastTask { get; set; } = "정리";
     public string LastTemplateId { get; set; } = "";
-    public bool AutoAnalysis { get; set; }
+    public bool AutoAnalysis { get; set; } = true;
+    public int CaptureAutomationVersion { get; set; }
+    public int AnalysisTimeoutSeconds { get; set; } = 180;
+    public bool AutoCloudFree { get; set; }
+    public bool GeminiPaid { get; set; }
+    public bool ChatGptPaid { get; set; }
+    public bool ClaudePaid { get; set; }
+    public string ChatGptModel { get; set; } = "gpt-5.4-mini";
+    public string ClaudeModel { get; set; } = "claude-haiku-4-5-20251001";
     // Legacy single guide is retained for migration and backward compatibility.
     public string Guide { get; set; } = AnalysisGuides.Defaults()["정리"];
     public Dictionary<string,string>? TaskGuides { get; set; }
@@ -53,7 +62,9 @@ public sealed class Store
             try{Save();}catch{}
         }else Data.TaskGuides=AnalysisGuides.Normalize(Data.TaskGuides);
         // Migrate old per-provider preferences once to the requested automatic order.
-        if(Data.RoutingVersion<1 || Data.Provider is not ("auto" or "ollama")){Data.Provider="auto";Data.RoutingVersion=1;try{Save();}catch{}}
+        if(Data.RoutingVersion<1 || !AnalysisRouter.ValidMode(Data.Provider)){Data.Provider="auto";Data.RoutingVersion=1;try{Save();}catch{}}
+        if(Data.CaptureAutomationVersion<1){Data.AutoAnalysis=true;Data.CaptureAutomationVersion=1;try{Save();}catch{}}
+        Data.AnalysisTimeoutSeconds=AnalysisRouter.NormalizeTimeout(Data.AnalysisTimeoutSeconds);
     }
     public void Save()
     {
@@ -94,6 +105,24 @@ public sealed class Store
         }catch{throw new InvalidOperationException("Gemini API 키 복호화 실패. 환경설정에서 다시 등록하세요.");}
     }
     public void DeleteKey() => File.Delete(key);
+    string ExternalKeyPath(string provider)=>Path.Combine(Root,provider switch{"chatgpt"=>"openai.dpapi","claude"=>"claude.dpapi",_=>throw new InvalidOperationException("지원하지 않는 AI 키")});
+    public bool HasExternalKey(string provider)=>File.Exists(ExternalKeyPath(provider));
+    public void SaveExternalKey(string provider,string value)
+    {
+        if(string.IsNullOrWhiteSpace(value)||value.Length>4096||value.Any(char.IsControl))throw new InvalidOperationException("API 키를 확인하세요.");
+        var path=ExternalKeyPath(provider);
+        var bytes=Encoding.UTF8.GetBytes(value.Trim());
+        try{File.WriteAllBytes(path+".tmp",ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));File.Move(path+".tmp",path,true);}
+        finally{CryptographicOperations.ZeroMemory(bytes);}
+    }
+    public string LoadExternalKey(string provider)
+    {
+        if(!HasExternalKey(provider))return "";
+        try{var plain=ProtectedData.Unprotect(File.ReadAllBytes(ExternalKeyPath(provider)),null,DataProtectionScope.CurrentUser);
+            try{return Encoding.UTF8.GetString(plain);}finally{CryptographicOperations.ZeroMemory(plain);}
+        }catch{throw new InvalidOperationException("AI API 키 복호화 실패 · 다시 등록하세요.");}
+    }
+    public void DeleteExternalKey(string provider)=>File.Delete(ExternalKeyPath(provider));
     public void Log(string task, string provider, string? templateId)
     {
         // Personal data, screenshots, prompts and generated contents are never persisted.

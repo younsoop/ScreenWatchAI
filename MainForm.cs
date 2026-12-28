@@ -15,6 +15,7 @@ public sealed class MainForm : Form
     readonly Store store=new();
     readonly OllamaClient ai=new();
     readonly GeminiClient gemini=new();
+    readonly ExternalVisionClient externalAi=new();
     readonly UpdateClient updater=new();
     readonly CancellationTokenSource updateLifetime=new();
     bool checkingUpdate;
@@ -24,6 +25,7 @@ public sealed class MainForm : Form
     readonly NotifyIcon tray=new(){Icon=SystemIcons.Application,Text="ScreenWatch AI",Visible=true};
     readonly JsonSerializerOptions json=new(JsonSerializerDefaults.Web);
     CancellationTokenSource? pending;
+    bool analysisCancelledManually;
     bool active,closing,registered,uiReady,openWhenReady,captureWhenReady,capturingRegion;
     string viewMode="mini";
     Point anchor;
@@ -36,7 +38,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text="ScreenWatch AI";ClientSize=new Size(520,86);MinimumSize=new Size(460,105);StartPosition=FormStartPosition.Manual;ShowInTaskbar=false;MaximizeBox=false;FormBorderStyle=FormBorderStyle.FixedSingle;KeyPreview=true;
-        KeyDown+=(_,e)=>{if(e.KeyCode==Keys.Escape){SavePlacement();Hide();e.Handled=true;}else if(e.KeyCode==Keys.F2&&!active){RequestCapture();e.Handled=true;}};
+        KeyDown+=(_,e)=>{if(e.KeyCode==Keys.Escape){if(pending!=null)CancelPending();else{SavePlacement();Hide();}e.Handled=true;}else if(e.KeyCode==Keys.F2&&!active){RequestCapture();e.Handled=true;}};
         TopMost=store.Data.Topmost;Controls.Add(web);
         Opacity=Math.Clamp(store.Data.OpacityPercent,40,100)/100.0;
         var screenArea=(Screen.PrimaryScreen??Screen.FromPoint(Point.Empty)).WorkingArea;
@@ -51,7 +53,7 @@ public sealed class MainForm : Form
             anchor=Location;placementTimer.Stop();placementTimer.Start();
         };
         try{Icon=new Icon(Path.Combine(AppContext.BaseDirectory,"Web","screenwatch.ico"));tray.Icon=Icon;}catch{}
-        var menu=new ContextMenuStrip();menu.Items.Add("열기",null,(_,_)=>OpenFromTray());menu.Items.Add("영역 캡처",null,(_,_)=>RequestCapture());menu.Items.Add("스크롤 캡처",null,(_,_)=>_=Safe(CaptureScroll));menu.Items.Add("창 숨기기",null,(_,_)=>{openWhenReady=false;SavePlacement();Hide();});var lockItem=new ToolStripMenuItem("창 위치 고정"){Checked=store.Data.PositionLocked};
+        var menu=new ContextMenuStrip();menu.Items.Add("열기",null,(_,_)=>OpenFromTray());menu.Items.Add("영역 캡처",null,(_,_)=>RequestCapture());menu.Items.Add("스크롤 캡처",null,(_,_)=>_=Safe(CaptureScroll));var stopItem=new ToolStripMenuItem("분석 / 작업 중지");stopItem.Click+=(_,_)=>CancelPending();menu.Items.Add(stopItem);menu.Opening+=(_,_)=>stopItem.Enabled=pending!=null;menu.Items.Add("창 숨기기",null,(_,_)=>{openWhenReady=false;SavePlacement();Hide();});var lockItem=new ToolStripMenuItem("창 위치 고정"){Checked=store.Data.PositionLocked};
         lockItem.Click+=(_,_)=>{SetWindowLock(!store.Data.PositionLocked);};
         menu.Items.Add(lockItem);menu.Opening+=(_,_)=>lockItem.Checked=store.Data.PositionLocked;
         menu.Items.Add("불투명도 100%",null,(_,_)=>SetWindowOpacity(100));
@@ -274,14 +276,15 @@ public sealed class MainForm : Form
 if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.WndProc(ref m);}
     async Task Safe(Func<Task> action){try{await action();}catch(OperationCanceledException){Send("status","취소되었습니다.");}catch(Exception e){if(closing||IsDisposed)return;Send("error",e.Message);if(!Visible)tray.ShowBalloonTip(2000,"ScreenWatch AI","작업 중 오류가 발생했습니다. 트레이에서 창을 열어 확인하세요.",ToolTipIcon.Warning);}}
     void Send(string type,object? data=null){if(!closing&&!IsDisposed&&!Disposing&&web.CoreWebView2!=null)web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new{type,data},json));}
-    void State()=>Send("state",new{settings=store.Data,version=UpdateClient.CurrentVersion.ToString(),updateStatus,keyRegistered=store.HasKey,registered,geminiStatus,lawKeyRegistered=store.HasLawKey,korDocAvailable=KorDocClient.Available});
+    void CancelPending(){if(pending!=null&&!pending.IsCancellationRequested){analysisCancelledManually=true;pending.Cancel();Send("status","작업 중지 요청 · 정리 중");}}
+    void State()=>Send("state",new{settings=store.Data,chatGptKeyRegistered=store.HasExternalKey("chatgpt"),claudeKeyRegistered=store.HasExternalKey("claude"),version=UpdateClient.CurrentVersion.ToString(),updateStatus,keyRegistered=store.HasKey,registered,geminiStatus,lawKeyRegistered=store.HasLawKey,korDocAvailable=KorDocClient.Available});
     void Preview()=>Send("images",images.Select((b,i)=>new{index=i,width=b.Width,height=b.Height,png=CaptureService.Png(b)}).ToArray());
     void AddImage(Bitmap b,bool replace=false){if(replace){foreach(var old in images)old.Dispose();images.Clear();}if(images.Count>=8){b.Dispose();throw new InvalidOperationException("최대 8개 이미지까지 분석할 수 있습니다.");}images.Add(b);Preview();Send("captured");}
     void EnsureIdle(){if(active)throw new InvalidOperationException("분석 또는 캡처가 진행 중입니다.");}
     async Task CaptureRegion()
     {
         EnsureIdle();bool showAfter=Visible;active=true;capturingRegion=true;Send("busy",true);Hide();
-        try{await Task.Delay(300);if(closing||IsDisposed)return;var r=SystemInformation.VirtualScreen;using var b=CaptureService.Capture(r);using var overlay=new RegionOverlay(b,r);
+        try{await Task.Delay(300);if(closing||IsDisposed)return;var r=SystemInformation.VirtualScreen;using var b=CaptureService.Capture(r);using var overlay=new RegionOverlay(b,r,store.Data.AutoAnalysis);
             if(overlay.ShowDialog()==DialogResult.OK&&overlay.Result is Bitmap result){
                 if(closing||IsDisposed){result.Dispose();return;}
                 AddImage(result,true);showAfter=true;
@@ -298,7 +301,7 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
             var bounds=SystemInformation.VirtualScreen;
             using var screen=CaptureService.Capture(bounds);
             Rectangle area;Bitmap initial;
-            using(var overlay=new RegionOverlay(screen,bounds)){
+            using(var overlay=new RegionOverlay(screen,bounds,store.Data.AutoAnalysis)){
                 if(overlay.ShowDialog()!=DialogResult.OK||overlay.Result is not Bitmap selected)return;
                 initial=selected;area=overlay.SelectedScreenArea;
             }
@@ -374,7 +377,7 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
         if(action=="lastTemplate"){var v=Str(p,"id");if(v==""||Template(v)!=null){store.Data.LastTemplateId=v;store.Save();}return;}
         if(action=="view"){ResizeView(Str(p,"mode"));return;}
         if(action=="hide"){SavePlacement();Hide();return;}
-        if(action=="cancel"){pending?.Cancel();return;}
+        if(action=="cancel"){CancelPending();return;}
         EnsureIdle();
         switch(action)
         {
@@ -419,10 +422,22 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
             case "savePreferences":
             case "saveSettings":
                 {var hotkey=Str(p,"hotkey");var old=store.Data.Hotkey;if(action=="saveSettings"&&hotkey!=old){if(!SetHotkey(hotkey)){SetHotkey(old);throw new InvalidOperationException("단축키 등록 실패. 기존 설정을 유지합니다.");}store.Data.Hotkey=hotkey;}
-                string provider=Str(p,"provider");if(provider is not ("auto" or "ollama"))throw new InvalidOperationException("지원하지 않는 제공자");
+                string provider=Str(p,"provider");if(!AnalysisRouter.ValidMode(provider))throw new InvalidOperationException("지원하지 않는 제공자");
                 var geminiModel=Str(p,"geminiModel");GeminiClient.RequireModel(geminiModel);
                 if(store.Data.GeminiModel!=geminiModel)geminiStatus="모델 변경 · 연결 테스트 필요";
                 store.Data.GeminiModel=geminiModel;store.Data.Provider=provider;store.Data.RoutingVersion=1;store.Data.Model=Str(p,"model");store.Data.Selection=Str(p,"selection")=="manual"?"manual":"recommend";store.Data.Topmost=p.GetProperty("topmost").GetBoolean();store.Data.AutoAnalysis=p.TryGetProperty("autoAnalysis",out var auto)&&auto.GetBoolean();TopMost=store.Data.Topmost;store.Save();if(action=="saveSettings")State();Send("status","환경설정 저장 완료");break;}
+            case "saveAiOptions":
+                {var chatModel=Str(p,"chatGptModel");var claudeModel=Str(p,"claudeModel");
+                if(!ExternalVisionClient.ValidModel(chatModel)||!ExternalVisionClient.ValidModel(claudeModel))throw new InvalidOperationException("AI 모델 ID를 확인하세요.");
+                bool Paid(string name)=>p.TryGetProperty(name,out var value)&&value.ValueKind==JsonValueKind.True;
+                bool cloud=Paid("autoCloudFree");
+                if(cloud&&!store.Data.AutoCloudFree&&MessageBox.Show(this,"이 설정은 개인정보·업무상 비밀이 없는 외부 전송 허용 자료에만 사용하세요. 자동 캡처가 확인창 없이 Gemini 무료 API에 전송될 수 있습니다. 유료 호출은 하지 않습니다. 허용하시겠습니까?","자동 캡처 외부 전송 허용",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)cloud=false;
+                store.Data.AutoCloudFree=cloud;store.Data.GeminiPaid=Paid("geminiPaid");store.Data.ChatGptPaid=Paid("chatGptPaid");store.Data.ClaudePaid=Paid("claudePaid");
+                store.Data.ChatGptModel=chatModel;store.Data.ClaudeModel=claudeModel;
+                store.Data.AnalysisTimeoutSeconds=AnalysisRouter.NormalizeTimeout(p.GetProperty("timeout").GetInt32());
+                store.Save();State();Send("status","AI 비용 및 자동 분석 설정 저장 완료");break;}
+            case "saveExternalKey":store.SaveExternalKey(Str(p,"provider"),Str(p,"key"));State();Send("status","API 키 암호화 저장 완료");break;
+            case "deleteExternalKey":store.DeleteExternalKey(Str(p,"provider"));State();Send("status","API 키 삭제 완료");break;
             case "saveKey":store.SaveKey(Str(p,"key"));geminiStatus="키 등록됨 · 무료 조건 확인 필요";Send("keyRegistered",true);Send("geminiStatus",geminiStatus);Send("status","Gemini API 키 암호화 저장 완료 · 무료 조건을 확인하세요.");break;
             case "deleteKey":store.DeleteKey();geminiStatus="키 미등록";Send("keyRegistered",false);Send("geminiStatus",geminiStatus);break;
             case "geminiTest":await TestGemini(Str(p,"geminiModel"));break;
@@ -508,7 +523,7 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
         public override string ToString()=>Title;
     }
     // Returns null on cancellation; empty id is the explicitly selected basic report.
-    string? ConfirmTemplate(TemplateRecommendation.Catalog catalog,TemplateRecommendation.Suggestion suggestion)
+    string? ConfirmTemplate(TemplateRecommendation.Catalog catalog,TemplateRecommendation.Suggestion suggestion,CancellationToken ct)
     {
         var recommended=catalog.Candidates.FirstOrDefault(c=>c.Id==suggestion.Id);
         using var dialog=new Form{Text="AI 서식 추천 · 최종 확인",StartPosition=FormStartPosition.CenterParent,
@@ -539,16 +554,19 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
         buttons.Controls.Add(ok);buttons.Controls.Add(cancel);
         layout.Controls.Add(title);layout.Controls.Add(reason);layout.Controls.Add(hint);layout.Controls.Add(list);layout.Controls.Add(fields);layout.Controls.Add(buttons);
         dialog.Controls.Add(layout);dialog.AcceptButton=ok;dialog.CancelButton=cancel;
+        using var timer=new System.Windows.Forms.Timer{Interval=200};
+        timer.Tick+=(_,_)=>{if(ct.IsCancellationRequested){dialog.DialogResult=DialogResult.Cancel;dialog.Close();}};
+        timer.Start();
         return dialog.ShowDialog(this)==DialogResult.OK?(list.SelectedItem as TemplateChoice)?.Id??"":null;
     }
-    async Task<string?> RecommendTemplate(string task,string guide,string[] png,CancellationToken ct)
+    async Task<string?> RecommendTemplate(string task,string guide,string[] png,CancellationToken ct,bool automatic,string preferred)
     {
         Send("status","등록 서식의 입력 항목 확인 중");
         var catalog=await Task.Run(()=>TemplateRecommendation.Collect(store.Data.Templates.ToArray()),ct);
         ct.ThrowIfCancellationRequested();
         if(catalog.Candidates.Length==0){
-            if(store.Data.Templates.Count==0)return "";
-            return ConfirmTemplate(catalog,new("","자동 입력 가능한 등록 서식이 없습니다. 기본 보고서로 작성하거나 취소할 수 있습니다."));
+            if(store.Data.Templates.Count==0||automatic)return "";
+            return ConfirmTemplate(catalog,new("","자동 입력 가능한 등록 서식이 없습니다. 기본 보고서로 작성하거나 취소할 수 있습니다."),ct);
         }
         TemplateRecommendation.Suggestion recommendation;
         try{
@@ -560,60 +578,79 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
         }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
         catch(Exception){recommendation=new("","로컬 이미지 AI로 추천할 수 없습니다. 사용자가 서식을 직접 선택할 수 있습니다.");}
         ct.ThrowIfCancellationRequested();
-        return ConfirmTemplate(catalog,recommendation);
+        if(automatic){
+            var choice=TemplateRecommendation.AutomaticChoice(catalog,recommendation,preferred);
+            Send("status",choice.Length>0?"추천/기존 서식 자동 적용":"일치하는 서식 없음 · 기본 보고서");
+            return choice;
+        }
+        return ConfirmTemplate(catalog,recommendation,ct);
     }
     async Task Analyze(JsonElement p)
     {
         if(images.Count==0)throw new InvalidOperationException("이미지를 먼저 캡처하거나 첨부하세요.");
         var provider=store.Data.Provider;
+        bool automatic=p.TryGetProperty("automatic",out var auto)&&auto.ValueKind==JsonValueKind.True;
+        if(automatic&&!store.Data.AutoAnalysis)return;
         var model=store.Data.Model;var task=Str(p,"task");
         if(!AnalysisGuides.IsTask(task))task="정리";
         // Resolve from the stored per-task setting, not a shared UI prompt.
         var guide=store.Data.GuideFor(task);
-        active=true;pending=new();Send("busy",true);
+        active=true;analysisCancelledManually=false;pending=new();pending.CancelAfter(TimeSpan.FromSeconds(store.Data.AnalysisTimeoutSeconds));Send("busy",true);
         try{
-            var png=images.Select(CaptureService.Png).ToArray();
-            var ct=pending.Token;var gemModel=store.Data.GeminiModel;string key="";
+            var ct=pending.Token;var gemModel=store.Data.GeminiModel;
+            var png=await Task.Run(()=>images.Select(im=>{ct.ThrowIfCancellationRequested();return CaptureService.Png(im);}).ToArray(),ct);
+            ct.ThrowIfCancellationRequested();
             string id=Str(p,"id");
             bool recommended=store.Data.Selection=="recommend";
             if(recommended){
-                var choice=await RecommendTemplate(task,guide,png,ct);
-                if(choice==null){Send("status","서식 선택 취소 · 분석하지 않았습니다.");return;}
+                var choice=await RecommendTemplate(task,guide,png,ct,automatic,id);
+                if(choice==null){ct.ThrowIfCancellationRequested();Send("status","서식 선택 취소 · 분석하지 않았습니다.");return;}
                 ct.ThrowIfCancellationRequested();id=choice;
+            }
+            if(automatic&&!recommended&&id.Length>0){
+                var selected=Template(id);
+                if(selected==null||TemplateRecommendation.Collect([selected]).Candidates.Length==0){id="";Send("status","지정 서식 사용 불가 · 기본 보고서");}
             }
             var t=Template(id);
             if(id.Length>0&&t==null)throw new InvalidOperationException("선택한 서식을 다시 등록하세요.");
             string[] fields=t==null?[]:TemplateService.Scan(t);
             if(recommended&&t!=null&&((!t.IsDirect&&Store.HashFile(t.Path)!=t.Hash)||fields.Length==0))
                 throw new InvalidOperationException("선택한 서식이 변경되었거나 입력 항목이 없습니다. 다시 등록하세요.");
-            if(recommended){
+            if(recommended||automatic){
                 store.Data.LastTemplateId=id;store.Save();
                 Send("templateConfirmed",new{id,fields});
             }
             if(t?.IsDirect==true&&fields.Length==0)throw new InvalidOperationException("직접 입력 서식에 입력 항목이 없습니다.");
             if(t?.IsDirect==true&&!string.IsNullOrWhiteSpace(t.DirectGuide))guide+="\n[선택 서식의 분석 지침]\n"+t.DirectGuide;
             var prompt=AnalysisGuides.BuildPrompt(guide,fields);
-            var routed=await AnalysisRouter.Run(provider,gemModel,
-                async token=>{
-                    key=store.LoadKey();
+            bool Paid(string name)=>name switch{"gemini"=>store.Data.GeminiPaid,"chatgpt"=>store.Data.ChatGptPaid,"claude"=>store.Data.ClaudePaid,_=>false};
+            bool Consent(string name,bool paid){
+                var message=AnalysisRouter.Label(name)+"로 캡처 화면 및 분석 지침·서식 항목명을 전송합니다.\n"+
+                    (paid?"이 요청에는 API 사용료가 발생할 수 있습니다. 중지하더라도 이미 이용한 비용은 청구될 수 있습니다.\n":"무료 조건 확인 후에만 호출합니다.\n")+
+                    "개인정보·업무상 비밀이 없고 외부 전송이 허용된 자료입니까?\n아니오: 로컬 Ollama로 분석합니다.";
+                return MessageBox.Show(this,message,paid?"유료 API 호출 및 외부 전송 승인":"외부 전송 확인",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes;
+            }
+            async Task<(string Text,string Model)> Remote(string name,bool paid,CancellationToken token){
+                token.ThrowIfCancellationRequested();
+                if(name=="gemini"){
+                    string key=store.LoadKey();
                     if(string.IsNullOrWhiteSpace(key))throw new GeminiClient.Blocked("API 키 미등록");
-                    await gemini.Test(key,gemModel,token);
-                    geminiStatus="무료 조건 확인 · 전송 승인 필요";
+                    string answer=await gemini.Analyze(key,gemModel,prompt,png,token,paid);
+                    geminiStatus=paid?"유료 허용 요청 완료":"무료 조건 확인 후 분석 성공";
                     Send("geminiStatus",geminiStatus);
-                },
-                ()=>MessageBox.Show(this,"Gemini 분석은 무료 조건을 확인한 경우에만 캡처 화면, 분석 지침 및 서식 항목명을 Google로 전송합니다.\n무료 입력이 서비스 개선에 사용될 수 있습니다.\n\n개인정보·업무상 비밀이 없으며 외부 전송이 허용된 자료입니까?\n아니요: 외부 전송 없이 로컬 분석으로 전환",
-                    "외부 전송 확인",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes,
-                token=>gemini.Analyze(key,gemModel,prompt,png,token),
+                    return(answer,gemModel);
+                }
+                var externalModel=name=="chatgpt"?store.Data.ChatGptModel:store.Data.ClaudeModel;
+                return(await externalAi.Analyze(name,store.LoadExternalKey(name),externalModel,prompt,png,paid,token),externalModel);
+            }
+            var routed=await AnalysisRouter.RunConfigured(provider,automatic,store.Data.AutoCloudFree,Paid,Consent,Remote,
                 async token=>{
                     var chosen=await ai.ResolveModel(model,token);
                     Send("status","Ollama · "+chosen+" 분석 중");
                     return (await ai.Analyze("ollama",chosen,prompt,png,token),chosen);
-                },
-                message=>Send("status",message),ct);
-            if(provider=="auto"){
-                geminiStatus=routed.Provider=="gemini"?"Gemini 분석 성공 · 호출 전 결제 미연결 확인":routed.Fallback.Split(" → ")[0];
-                Send("geminiStatus",geminiStatus);
-            }
+                },message=>Send("status",message),ct);
+            ct.ThrowIfCancellationRequested();
+            if(routed.Fallback.Length>0&&routed.Fallback.StartsWith("Gemini:")){geminiStatus=routed.Fallback.Split(" → ")[0];Send("geminiStatus",geminiStatus);}
             if(t?.IsDirect==true){
                 var parts=DirectTemplateService.Parts(t.DirectText!);
                 var parsed=DirectTemplateService.Parse(routed.Text,fields);
@@ -624,7 +661,9 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 Send("result",new{text=output,templateId=t?.Id,fields,provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
             }
             store.Log(task,routed.Provider,t?.Id);State();
+        }catch(OperationCanceledException) when(pending.IsCancellationRequested){
+            Send("status",analysisCancelledManually?"분석 중지 완료 · 캡처 및 이전 결과 유지":"분석 제한 시간 초과 · 캡처 및 이전 결과 유지");
         }finally{pending.Dispose();pending=null;active=false;Send("busy",false);}
     }
-    protected override void Dispose(bool disposing){if(disposing&&!IsDisposed){closing=true;if(registered&&IsHandleCreated)UnregisterHotKey(Handle,HOTKEY);registered=false;pending?.Cancel();placementTimer.Dispose();foreach(var b in images)b.Dispose();tray.Dispose();ai.Dispose();gemini.Dispose();updateLifetime.Cancel();updater.Dispose();updateLifetime.Dispose();}base.Dispose(disposing);}
+    protected override void Dispose(bool disposing){if(disposing&&!IsDisposed){closing=true;if(registered&&IsHandleCreated)UnregisterHotKey(Handle,HOTKEY);registered=false;pending?.Cancel();placementTimer.Dispose();foreach(var b in images)b.Dispose();tray.Dispose();ai.Dispose();gemini.Dispose();externalAi.Dispose();updateLifetime.Cancel();updater.Dispose();updateLifetime.Dispose();}base.Dispose(disposing);}
 }

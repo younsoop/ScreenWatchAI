@@ -284,6 +284,66 @@ try{
     Assert(result.Added==1&&result.Duplicate==1&&result.Invalid==3&&list.Count==1,"picker/drop registration rejects duplicates and invalid paths");
     Assert(list[0].Hash==Store.HashFile(docx)&&list[0].Path==docx,"registration retains original path and hash");
 }finally{Directory.Delete(regDir,true);}
+// Automation and paid-mode tests: every endpoint is a synthetic in-memory handler.
+var defaultPolicy=new Settings();
+Assert(defaultPolicy.AutoAnalysis&&!defaultPolicy.AutoCloudFree&&!defaultPolicy.GeminiPaid&&!defaultPolicy.ChatGptPaid&&!defaultPolicy.ClaudePaid&&defaultPolicy.AnalysisTimeoutSeconds==180,"automatic local and all-free defaults");
+Assert(AnalysisRouter.AutomaticMode("auto",false)=="ollama"&&AnalysisRouter.AutomaticMode("gemini",true)=="auto"&&AnalysisRouter.AutomaticMode("chatgpt",true)=="ollama","automatic routing remains free");
+int approvalCount=0,remoteCount=0,localCount=0;
+async Task<AnalysisRouter.Result> Configured(string mode,bool automatic,bool cloud,bool allowPaid,bool accept,bool fail=false)
+{
+    approvalCount=remoteCount=localCount=0;
+    return await AnalysisRouter.RunConfigured(mode,automatic,cloud,_=>allowPaid,
+        (_,_)=>{approvalCount++;return accept;},
+        (name,paid,_)=>{
+            remoteCount++;Assert(paid==(!automatic&&allowPaid),"paid route explicit flag");
+            if(fail)throw new InvalidOperationException("synthetic failure");
+            return Task.FromResult(("remote",name+"-model"));
+        },_=>{localCount++;return Task.FromResult(("local","local-model"));},_=>{},CancellationToken.None);
+}
+Assert((await Configured("auto",true,false,true,true)).Provider=="ollama"&&remoteCount==0&&approvalCount==0,"auto capture no popup and no external or paid call");
+Assert((await Configured("auto",true,true,true,true)).Provider=="gemini"&&remoteCount==1&&approvalCount==0,"auto approved non-sensitive free cloud never paid");
+Assert((await Configured("chatgpt",false,false,false,true)).Provider=="ollama"&&remoteCount==0&&approvalCount==0,"ChatGPT free-only no API");
+Assert((await Configured("claude",false,false,true,false)).Provider=="ollama"&&remoteCount==0&&approvalCount==1,"denied paid request stays local");
+Assert((await Configured("chatgpt",false,false,true,true)).Provider=="chatgpt"&&remoteCount==1&&approvalCount==1,"explicit ChatGPT paid approval");
+Assert((await Configured("auto",false,false,true,true,true)).Provider=="ollama"&&remoteCount==1&&approvalCount==1,"failed paid request never makes second billable call");
+using(var stop=new CancellationTokenSource()){
+    bool ranLocal=false;
+    try{
+        await AnalysisRouter.RunConfigured("auto",false,false,_=>true,(_,_)=>true,
+            (_,_,_)=>{stop.Cancel();return Task.FromResult(("late","model"));},
+            _=>{ranLocal=true;return Task.FromResult(("local","model"));},_=>{},stop.Token);
+        throw new Exception("FAIL stopped analysis");
+    }catch(OperationCanceledException){Assert(!ranLocal,"cancel discards late response and no fallback");}
+}
+Assert(TemplateRecommendation.AutomaticChoice(directCatalog,new("direct","일치"),"")=="direct"&&TemplateRecommendation.AutomaticChoice(directCatalog,new("unknown","불명"),"direct")=="direct"&&TemplateRecommendation.AutomaticChoice(directCatalog,new("unknown","불명"),"unknown")=="","automatic template selection validates IDs");
+using(var paidHandler=new FakeGemini("paid")){
+    using var api=new GeminiClient(paidHandler,_=>throw new Exception("no gcloud needed for explicitly paid request"));
+    var answer=await api.Analyze("fake-key",GeminiClient.DefaultModel,"test",["dGVzdA=="],CancellationToken.None,true);
+    Assert(answer=="예시 결과"&&paidHandler.Posts==1&&paidHandler.BillingReads==0,"Gemini paid mode explicit approval only");
+}
+foreach(var name in new[]{"chatgpt","claude"}){
+    using var handler=new FakeExternalHandler();
+    using var api=new ExternalVisionClient(handler);
+    try{await api.Analyze(name,"fake-key","example-model","test",["dGVzdA=="],false,CancellationToken.None);throw new Exception("FAIL external free gate");}
+    catch(InvalidOperationException e){Assert(e.Message.Contains("차단")&&handler.Posts==0,"unapproved external paid blocked "+name);}
+    Assert(await api.Analyze(name,"fake-key","example-model","test",["dGVzdA=="],true,CancellationToken.None)=="test result"&&handler.Posts==1,"approved external vision response "+name);
+}
+sealed class FakeExternalHandler:HttpMessageHandler
+{
+    public int Posts;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct)
+    {
+        Posts++;
+        var body=await req.Content!.ReadAsStringAsync(ct);
+        using var json=JsonDocument.Parse(body);
+        if(req.Method!=HttpMethod.Post||!body.Contains("dGVzdA==")||!body.Contains("example-model"))throw new Exception("invalid image payload");
+        var result=req.RequestUri!.Host switch{
+            "api.openai.com" when req.Headers.Authorization?.Scheme=="Bearer"=>"""{"choices":[{"message":{"content":"test result"}}]}""",
+            "api.anthropic.com" when req.Headers.Contains("x-api-key")&&req.Headers.Contains("anthropic-version")=>"""{"content":[{"type":"text","text":"test result"}]}""",
+            _=>throw new Exception("unexpected provider")};
+        return new(HttpStatusCode.OK){Content=new StringContent(result,Encoding.UTF8,"application/json")};
+    }
+}
 sealed class FakeUpdateHandler(string mode,string manifest,string apiJson=""):HttpMessageHandler
 {
     public int ApiCalls,ManifestCalls;

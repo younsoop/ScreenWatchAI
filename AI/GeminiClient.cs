@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 namespace ScreenWatchAI.AI;
 
 // Only read-only Google Cloud lookups are performed before the generation request.
-// No billing creation/enablement, credit purchase, paid provider, or automatic retry.
+// No billing creation/enablement, credit purchase or automatic retry; paid requests require explicit permission.
 public sealed class GeminiClient : IDisposable
 {
     public const string DefaultModel = "gemini-3.1-flash-lite";
@@ -117,7 +117,7 @@ public sealed class GeminiClient : IDisposable
         await VerifyModel(key,model,ct);
         return new(project,model,"결제 미연결 및 모델 확인 · 실제 무료 한도는 분석 요청 때 확인");
     }
-    public async Task<string> Analyze(string key,string model,string prompt,string[] images,CancellationToken ct)
+    public async Task<string> Analyze(string key,string model,string prompt,string[] images,CancellationToken ct,bool paidApproved=false)
     {
         RequireModel(model);
         if(string.IsNullOrWhiteSpace(key))throw new Blocked("Gemini API 키를 먼저 등록하세요.");
@@ -127,11 +127,16 @@ public sealed class GeminiClient : IDisposable
         var parts=new List<object>{new{text=prompt}};
         parts.AddRange(images.Select(image=>(object)new{inline_data=new{mime_type="image/png",data=image}}));
         var body=new{contents=new[]{new{role="user",parts}},generationConfig=new{temperature=0,maxOutputTokens=4096}};
-        string token=await tokenProvider(ct);
-        await VerifyBilling(key,token,ct);
-        await VerifyModel(key,model,ct);
-        // Re-read billing immediately before generation: never trust yesterday's test.
-        await VerifyBilling(key,token,ct);
+        if(paidApproved){
+            // Caller must have obtained a fresh explicit paid and external-transfer approval.
+            await VerifyModel(key,model,ct);
+        }else{
+            string token=await tokenProvider(ct);
+            await VerifyBilling(key,token,ct);
+            await VerifyModel(key,model,ct);
+            // Re-read billing immediately before generation: never trust yesterday's test.
+            await VerifyBilling(key,token,ct);
+        }
         ct.ThrowIfCancellationRequested();
         using var result=await Request(HttpMethod.Post,"https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent","Gemini 분석",ct,key:key,body:body);
         var root=result.RootElement;
