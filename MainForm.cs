@@ -353,7 +353,7 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 string provider=Str(p,"provider");if(provider is not ("auto" or "ollama"))throw new InvalidOperationException("지원하지 않는 제공자");
                 var geminiModel=Str(p,"geminiModel");GeminiClient.RequireModel(geminiModel);
                 if(store.Data.GeminiModel!=geminiModel)geminiStatus="모델 변경 · 연결 테스트 필요";
-                store.Data.GeminiModel=geminiModel;store.Data.Provider=provider;store.Data.RoutingVersion=1;store.Data.Model=Str(p,"model");store.Data.Selection=Str(p,"selection");store.Data.Topmost=p.GetProperty("topmost").GetBoolean();store.Data.AutoAnalysis=p.TryGetProperty("autoAnalysis",out var auto)&&auto.GetBoolean();TopMost=store.Data.Topmost;store.Save();if(action=="saveSettings")State();Send("status","환경설정 저장 완료");break;}
+                store.Data.GeminiModel=geminiModel;store.Data.Provider=provider;store.Data.RoutingVersion=1;store.Data.Model=Str(p,"model");store.Data.Selection=Str(p,"selection")=="manual"?"manual":"recommend";store.Data.Topmost=p.GetProperty("topmost").GetBoolean();store.Data.AutoAnalysis=p.TryGetProperty("autoAnalysis",out var auto)&&auto.GetBoolean();TopMost=store.Data.Topmost;store.Save();if(action=="saveSettings")State();Send("status","환경설정 저장 완료");break;}
             case "saveKey":store.SaveKey(Str(p,"key"));geminiStatus="키 등록됨 · 무료 조건 확인 필요";Send("keyRegistered",true);Send("geminiStatus",geminiStatus);Send("status","Gemini API 키 암호화 저장 완료 · 무료 조건을 확인하세요.");break;
             case "deleteKey":store.DeleteKey();geminiStatus="키 미등록";Send("keyRegistered",false);Send("geminiStatus",geminiStatus);break;
             case "geminiTest":await TestGemini(Str(p,"geminiModel"));break;
@@ -419,6 +419,65 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
         catch(Exception e){geminiStatus=e is GeminiClient.Blocked?e.Message:"Gemini 무료 조건 확인 실패";Send("geminiStatus",geminiStatus);Send("status",geminiStatus);}
         finally{pending.Dispose();pending=null;active=false;Send("busy",false);}
     }
+    sealed record TemplateChoice(string Id,string Title)
+    {
+        public override string ToString()=>Title;
+    }
+    // Returns null on cancellation; empty id is the explicitly selected basic report.
+    string? ConfirmTemplate(TemplateRecommendation.Catalog catalog,TemplateRecommendation.Suggestion suggestion)
+    {
+        var recommended=catalog.Candidates.FirstOrDefault(c=>c.Id==suggestion.Id);
+        using var dialog=new Form{Text="AI 서식 추천 · 최종 확인",StartPosition=FormStartPosition.CenterParent,
+            ClientSize=new Size(490,285),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,AutoScaleMode=AutoScaleMode.Dpi};
+        var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Padding=new Padding(14)};
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,70));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var title=new Label{Text=recommended==null?"AI 추천 없음 · 직접 선택":"AI 추천: "+recommended.Name,AutoSize=true,MaximumSize=new Size(450,0),Font=new Font(SystemFonts.MessageBoxFont,FontStyle.Bold)};
+        var reason=new TextBox{Text=suggestion.Reason,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill};
+        var hint=new Label{Text="사용할 서식을 선택한 뒤 확인하세요. 원본은 수정하지 않습니다.",AutoSize=true,MaximumSize=new Size(450,0)};
+        var list=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Top};
+        list.Items.Add(new TemplateChoice("","기본 보고서 (서식 적용 안 함)"));
+        foreach(var c in catalog.Candidates)list.Items.Add(new TemplateChoice(c.Id,c.Name+" · "+c.Kind+(c.Id==suggestion.Id?" (AI 추천)":"")));
+        list.SelectedIndex=0;
+        for(int i=1;i<list.Items.Count;i++)if(((TemplateChoice)list.Items[i]!).Id==suggestion.Id){list.SelectedIndex=i;break;}
+        var fields=new Label{AutoSize=true,MaximumSize=new Size(450,0)};
+        void RefreshFields(){
+            var id=(list.SelectedItem as TemplateChoice)?.Id??"";
+            var item=catalog.Candidates.FirstOrDefault(c=>c.Id==id);
+            fields.Text=item==null?"기본 보고서로 작성합니다.":$"입력 항목 {item.Fields.Length}개: "+string.Join(", ",item.Fields.Take(6))+(item.Fields.Length>6?" 외":"");
+            if(catalog.Excluded>0)fields.Text+=$"\n추천 제외: {catalog.Excluded}개 (등록 전용/입력 항목 없음/변경 또는 읽기 실패)";
+        }
+        list.SelectedIndexChanged+=(_,_)=>RefreshFields();RefreshFields();
+        var buttons=new FlowLayoutPanel{FlowDirection=FlowDirection.RightToLeft,AutoSize=true,Dock=DockStyle.Fill,WrapContents=false};
+        var ok=new Button{Text="선택 서식 확인",AutoSize=true,DialogResult=DialogResult.OK};
+        var cancel=new Button{Text="취소",AutoSize=true,DialogResult=DialogResult.Cancel};
+        buttons.Controls.Add(ok);buttons.Controls.Add(cancel);
+        layout.Controls.Add(title);layout.Controls.Add(reason);layout.Controls.Add(hint);layout.Controls.Add(list);layout.Controls.Add(fields);layout.Controls.Add(buttons);
+        dialog.Controls.Add(layout);dialog.AcceptButton=ok;dialog.CancelButton=cancel;
+        return dialog.ShowDialog(this)==DialogResult.OK?(list.SelectedItem as TemplateChoice)?.Id??"":null;
+    }
+    async Task<string?> RecommendTemplate(string task,string guide,string[] png,CancellationToken ct)
+    {
+        Send("status","등록 서식의 입력 항목 확인 중");
+        var catalog=await Task.Run(()=>TemplateRecommendation.Collect(store.Data.Templates.ToArray()),ct);
+        ct.ThrowIfCancellationRequested();
+        if(catalog.Candidates.Length==0){
+            if(store.Data.Templates.Count==0)return "";
+            return ConfirmTemplate(catalog,new("","자동 입력 가능한 등록 서식이 없습니다. 기본 보고서로 작성하거나 취소할 수 있습니다."));
+        }
+        TemplateRecommendation.Suggestion recommendation;
+        try{
+            // Never send the catalog or identifiers of other registered templates to an external AI.
+            Send("status","Ollama · 캡처 내용과 등록 서식 비교 중");
+            var chosen=await ai.ResolveModel(store.Data.Model,ct);
+            var raw=await ai.Analyze("ollama",chosen,TemplateRecommendation.Prompt(catalog.Candidates,task,guide),png,ct);
+            recommendation=TemplateRecommendation.Parse(raw,catalog.Candidates);
+        }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+        catch(Exception){recommendation=new("","로컬 이미지 AI로 추천할 수 없습니다. 사용자가 서식을 직접 선택할 수 있습니다.");}
+        ct.ThrowIfCancellationRequested();
+        return ConfirmTemplate(catalog,recommendation);
+    }
     async Task Analyze(JsonElement p)
     {
         if(images.Count==0)throw new InvalidOperationException("이미지를 먼저 캡처하거나 첨부하세요.");
@@ -427,13 +486,27 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
         if(!AnalysisGuides.IsTask(task))task="정리";
         // Resolve from the stored per-task setting, not a shared UI prompt.
         var guide=store.Data.GuideFor(task);
-        var t=Template(Str(p,"id"));
-        string[] fields=t==null?[]:TemplateService.Scan(t.Path);
-        var prompt=AnalysisGuides.BuildPrompt(guide,fields);
         active=true;pending=new();Send("busy",true);
         try{
             var png=images.Select(CaptureService.Png).ToArray();
             var ct=pending.Token;var gemModel=store.Data.GeminiModel;string key="";
+            string id=Str(p,"id");
+            bool recommended=store.Data.Selection=="recommend";
+            if(recommended){
+                var choice=await RecommendTemplate(task,guide,png,ct);
+                if(choice==null){Send("status","서식 선택 취소 · 분석하지 않았습니다.");return;}
+                ct.ThrowIfCancellationRequested();id=choice;
+            }
+            var t=Template(id);
+            if(id.Length>0&&t==null)throw new InvalidOperationException("선택한 서식을 다시 등록하세요.");
+            string[] fields=t==null?[]:TemplateService.Scan(t.Path);
+            if(recommended&&t!=null&&(Store.HashFile(t.Path)!=t.Hash||fields.Length==0))
+                throw new InvalidOperationException("선택한 서식이 변경되었거나 입력 항목이 없습니다. 다시 등록하세요.");
+            if(recommended){
+                store.Data.LastTemplateId=id;store.Save();
+                Send("templateConfirmed",new{id,fields});
+            }
+            var prompt=AnalysisGuides.BuildPrompt(guide,fields);
             var routed=await AnalysisRouter.Run(provider,gemModel,
                 async token=>{
                     key=store.LoadKey();

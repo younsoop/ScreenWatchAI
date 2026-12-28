@@ -1,7 +1,7 @@
 
 #define MyAppName "ScreenWatch AI"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.8.2"
+  #define MyAppVersion "0.8.3"
 #endif
 #define MyAppExeName "ScreenWatchAI.exe"
 

@@ -158,6 +158,27 @@ Assert(IncomeAssetReport.Format(syntheticReport.Replace("\"name\":\"금융재산
 Assert(IncomeAssetReport.Format("```json\n"+syntheticReport+"\n```")==incomeReport,"fenced table response");
 Assert(IncomeAssetReport.Format("일반 이미지 분석 결과")=="일반 이미지 분석 결과"&&IncomeAssetReport.Format("{\"결과\":\"일반\"}")=="{\"결과\":\"일반\"}","other analysis unchanged");
 Assert(AnalysisGuides.BuildPrompt("요약",[]).Contains(IncomeAssetReport.Marker)&&!fieldPrompt.Contains(IncomeAssetReport.Marker),"structured extraction only without mapped template fields");
+// Local template recommendation: catalogue validation and strict model-id matching.
+var recDir=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(recDir);
+try{
+    var valid=Path.Combine(recDir,"valid.docx");TemplateService.NewDocx(valid,"{{금액}}");
+    var empty=Path.Combine(recDir,"empty.docx");TemplateService.NewDocx(empty,"빈 서식");
+    var catalog=TemplateRecommendation.Collect([
+        new("good","예제 서식",valid,Store.HashFile(valid),"금액"),
+        new("stale","변경 서식",valid,"wrong",""),
+        new("empty","빈 서식",empty,Store.HashFile(empty),""),
+        new("unsupported","등록 전용",Path.Combine(recDir,"old.hwp"),"","")]);
+    Assert(catalog.Candidates.Length==1&&catalog.Candidates[0].Id=="good"&&catalog.Excluded==3&&catalog.Candidates[0].Fields.SequenceEqual(new[]{"금액"}),"catalog excludes changed/empty/unsupported templates");
+    var recommendationPrompt=TemplateRecommendation.Prompt(catalog.Candidates,"정리","분석 지침");
+    Assert(recommendationPrompt.Contains("\"good\"")&&!recommendationPrompt.Contains(recDir),"recommendation uses metadata not paths");
+    Assert(TemplateRecommendation.Parse("""{"id":"good","reason":"금액 항목 일치"}""",catalog.Candidates).Id=="good","valid recommendation");
+    Assert(TemplateRecommendation.Parse("""{"id":"invented","reason":"추천"}""",catalog.Candidates).Id=="","reject invented template id");
+    Assert(TemplateRecommendation.Parse("""{"id":"","reason":"일치 항목 없음"}""",catalog.Candidates).Id=="","no match");
+    Assert(TemplateRecommendation.Parse("""{"id":"good","reason":""}""",catalog.Candidates).Id=="","reason required");
+    Assert(TemplateRecommendation.Parse("not json",catalog.Candidates).Id=="","malformed recommendation");
+    Assert(TemplateRecommendation.Parse("```json\n{\"id\":\"good\",\"reason\":\"일치\"}\n```",catalog.Candidates).Id=="good","fenced response");
+}finally{Directory.Delete(recDir,true);}
 // Tray-first startup preferences migrate naturally from earlier JSON.
 var oldTraySettings=JsonSerializer.Deserialize<Settings>("{}")!;
 Assert(oldTraySettings.StartInTray,"older settings default to tray startup");
