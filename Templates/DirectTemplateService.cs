@@ -30,22 +30,38 @@ public static class DirectTemplateService
         if(start<text.Length)parts.Add(new(text[start..],null));
         return parts.ToArray();
     }
-    public static Parsed Parse(string raw,string[] fields)
+    // Recover only complete string tokens at the requested object level. Never infer missing data.
+    public static Parsed Parse(string raw,string[] fields,string? objectName=null)
     {
         var values=fields.ToDictionary(x=>x,_=>"",StringComparer.Ordinal);
-        bool review=false;var s=raw.Trim();
-        if(s.StartsWith("```",StringComparison.Ordinal)&&s.EndsWith("```",StringComparison.Ordinal)){
-            int line=s.IndexOf('\n');if(line>=0&&line<s.Length-3)s=s[(line+1)..^3].Trim();
-        }
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        var invalid=new HashSet<string>(StringComparer.Ordinal);
+        int start=raw.IndexOf('{');
+        if(start<0)return new(values,true);
+        bool review=false,closed=false;
         try{
-            using var doc=JsonDocument.Parse(s);
-            if(doc.RootElement.ValueKind!=JsonValueKind.Object)return new(values,true);
-            foreach(var f in fields){
-                if(doc.RootElement.TryGetProperty(f,out var v)&&v.ValueKind==JsonValueKind.String)values[f]=v.GetString()??"";
-                if(string.IsNullOrWhiteSpace(values[f]))review=true;
+            var reader=new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(raw[start..]),true,
+                new JsonReaderState(new JsonReaderOptions{AllowTrailingCommas=true}));
+            int target=objectName==null?0:-1;string? key=null;bool expectObject=false;
+            while(reader.Read()){
+                if(reader.TokenType==JsonTokenType.PropertyName&&reader.CurrentDepth==1&&objectName!=null)
+                    expectObject=reader.GetString()==objectName;
+                if(expectObject&&reader.TokenType==JsonTokenType.StartObject&&reader.CurrentDepth==1){target=1;expectObject=false;}
+                if(target<0)continue;
+                if(reader.TokenType==JsonTokenType.EndObject&&reader.CurrentDepth==target){closed=true;break;}
+                if(reader.TokenType==JsonTokenType.PropertyName&&reader.CurrentDepth==target+1){key=reader.GetString();continue;}
+                if(key!=null&&reader.CurrentDepth==target+1){
+                    if(values.ContainsKey(key)){
+                        if(!seen.Add(key)){invalid.Add(key);review=true;}
+                        else if(reader.TokenType==JsonTokenType.String)values[key]=reader.GetString()??"";
+                        else review=true;
+                    }
+                    key=null;
+                }
             }
         }catch(JsonException){review=true;}
-        return new(values,review);
+        foreach(var key in invalid)values[key]="";
+        return new(values,review||!closed||values.Values.Any(string.IsNullOrWhiteSpace));
     }
     public static string Render(IEnumerable<Part> parts,IReadOnlyDictionary<string,string> values)=>
         string.Concat(parts.Select(p=>p.Field is null?p.Text:values.TryGetValue(p.Field,out var value)&&!string.IsNullOrWhiteSpace(value)?value:"[확인 필요]"));

@@ -48,6 +48,30 @@ public static class TemplateRecommendation
             사용자에게 추천만 합니다. 항목 값을 작성하거나 서식을 적용하지 마세요.
             """+"\n분석 방식: "+task+"\n분석 지침(참고 데이터): "+JsonSerializer.Serialize(Clip(guide,4000))+"\n등록 후보: "+JsonSerializer.Serialize(metadata);
     }
+    public static string CombinedPrompt(Candidate[] candidates,string task,string guide,IReadOnlyDictionary<string,string> guides)
+    {
+        return AnalysisGuides.BuildPrompt(guide,[])+"\n"+Prompt(candidates,task,guide)+
+            """
+            
+            위 추천 전용 출력 지시 대신 다음 최종 출력 규칙을 따르세요. 이미지 판독과 서식 추천 및 값 추출을 한 번에 수행하세요.
+            JSON 객체 하나만 출력: {"id":"후보 ID 또는 빈 문자열","reason":"간단한 추천 이유","values":{"등록 항목명":"판독한 문자열"},"report":"서식이 없을 때 사용할 한국어 분석 결과"}
+            선택한 후보의 항목명만 values에 넣으세요. 복수 질환·코드 등은 확인된 순서 그대로 문자열에 함께 표시하세요.
+            날짜·기간의 시작일이나 종료일이 명시되지 않았다면 추정하거나 계산하지 말고 빈 문자열을 반환하세요.
+            report에는 서식 미선택일 때의 일반 분석 결과를 넣으세요. 소득·재산 표라면 위 income_asset_report JSON 객체를 문자열로 직렬화하여 report에 넣으세요. 보고서에도 그림에서 확인된 내용만 쓰고, 진단·행정 판단을 확정하지 마세요.
+            선택한 서식별 분석 지침은 해당 ID에 대해서만 적용하세요.
+            """+"\n서식별 지침: "+JsonSerializer.Serialize(guides);
+    }
+    public sealed record Combined(Suggestion Suggestion,DirectTemplateService.Parsed Fields,string Report);
+    public static Combined ParseCombined(string raw,Candidate[] candidates)
+    {
+        var header=DirectTemplateService.Parse(raw,["id","reason","report"]);
+        var id=header.Values["id"];
+        var candidate=candidates.FirstOrDefault(c=>c.Id==id);
+        var reason=header.Values["reason"];
+        var suggestion=candidate!=null&& !string.IsNullOrWhiteSpace(reason)?new Suggestion(id,Clip(reason,300)):new Suggestion("","적합한 서식을 확인하지 못했습니다.");
+        var parsed=DirectTemplateService.Parse(raw,candidate?.Fields??[],"values");
+        return new(suggestion,parsed,header.Values["report"]);
+    }
     public static Suggestion Parse(string raw,Candidate[] candidates)
     {
         var s=raw.Trim();

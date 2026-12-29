@@ -120,9 +120,9 @@ public sealed class OllamaClient : IDisposable
         if(tags.Length==0)progress?.Invoke(new(version,models,true));
         return models;
     }
-    public async Task<string> ResolveModel(string preferred,CancellationToken ct)
+    public async Task<string> ResolveModel(string preferred,CancellationToken ct,string? exclude=null)
     {
-        var tags=(await Tags(ct)).Where(t=>Name(t).Length>0)
+        var tags=(await Tags(ct)).Where(t=>Name(t).Length>0&&Name(t)!=exclude)
             .OrderBy(t=>Name(t)==preferred?0:Name(t).Equals("qwen2.5vl:7b",StringComparison.OrdinalIgnoreCase)?1:2)
             .ThenBy(t=>Name(t),StringComparer.OrdinalIgnoreCase);
         foreach(var tag in tags){

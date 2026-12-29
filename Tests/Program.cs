@@ -167,6 +167,25 @@ var directParsed=DirectTemplateService.Parse("""{"합계":"0","항목":"{합계}
 Assert(directParsed.NeedsReview&&DirectTemplateService.Render(DirectTemplateService.Parts(direct.DirectText!),directParsed.Values)=="1. 소득 내역 : 0원\n- {합계} / {합계} / [확인 필요]","fixed format, zero, repeated fields, no recursive replacement");
 Assert(DirectTemplateService.Parse("invalid",directFields).NeedsReview&&DirectTemplateService.Parse("""{"합계":12}""",directFields).Values["합계"]=="","invalid or non-string values need review");
 Assert(!DirectTemplateService.Parse("""{"합계":"1","항목":"2","누락":"3"}""",directFields).NeedsReview,"complete direct response");
+// Synthetic fixture only: not a real medical document or patient.
+var synthetic=DirectTemplateService.Create("fixture","합성 서식","합성 진단","", "질환명: {질병명} ({질병코드})\n제출: {기관}/{발행일}\n기간: {부터} ~ {까지}");
+var syntheticFields=TemplateService.Scan(synthetic);
+var fixtureCatalog=TemplateRecommendation.Collect([synthetic]);
+var fixtureResponse="""{"id":"fixture","reason":"합성 항목 일치","values":{"질병명":"테스트질환 A / 테스트질환 B","질병코드":"TEST-A / TEST-B","기관":"합성의료기관","발행일":"2099-01-01","부터":"","까지":""},"report":"합성 보고서"}""";
+var fixtureCombined=TemplateRecommendation.ParseCombined(fixtureResponse,fixtureCatalog.Candidates);
+Assert(fixtureCombined.Suggestion.Id=="fixture"&&fixtureCombined.Fields.Values["질병코드"]=="TEST-A / TEST-B"&&fixtureCombined.Fields.NeedsReview,"synthetic combined recommendation and multiple codes");
+Assert(DirectTemplateService.Render(DirectTemplateService.Parts(synthetic.DirectText!),fixtureCombined.Fields.Values).Contains("[확인 필요] ~ [확인 필요]"),"unknown dates never invented");
+var broken=DirectTemplateService.Parse("AI 결과: \n"+"""{"질병명":"테스트질환 A","기관":"합성의료기관","발행일":"2099""",syntheticFields);
+Assert(broken.NeedsReview&&broken.Values["기관"]=="합성의료기관"&&broken.Values["발행일"]=="","truncated JSON retains only complete fields");
+Assert(DirectTemplateService.Parse("""{"질병명":"A","질병명":"B"}""",syntheticFields).Values["질병명"]=="","duplicate fields rejected");
+Assert(TemplateRecommendation.ParseCombined(fixtureResponse.Replace("fixture","unknown"),fixtureCatalog.Candidates).Suggestion.Id=="","unknown candidate rejected");
+var logRoot=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+try{
+ AnalysisDiagnostics.Write(logRoot,"analysis","retry",123);
+ AnalysisDiagnostics.Write(logRoot,"synthetic secret","failed",456);
+ var logs=File.ReadAllLines(Path.Combine(logRoot,"analysis-diagnostics.jsonl"));
+ Assert(logs.Length==1&&logs[0].Contains("123")&&!logs[0].Contains("secret"),"diagnostics fixed metadata only");
+}finally{Directory.Delete(logRoot,true);}
 Throws(()=>DirectTemplateService.Create("bad","빈 서식","","","{}"),"empty placeholder rejected");
 Throws(()=>DirectTemplateService.Create("bad","빈 서식","","","{{{항목}}}"),"triple braces rejected");
 Throws(()=>DirectTemplateService.Create("bad","","","","{항목}"),"empty name rejected");
@@ -306,6 +325,9 @@ Assert((await Configured("chatgpt",false,false,false,true)).Provider=="ollama"&&
 Assert((await Configured("claude",false,false,true,false)).Provider=="ollama"&&remoteCount==0&&approvalCount==1,"denied paid request stays local");
 Assert((await Configured("chatgpt",false,false,true,true)).Provider=="chatgpt"&&remoteCount==1&&approvalCount==1,"explicit ChatGPT paid approval");
 Assert((await Configured("auto",false,false,true,true,true)).Provider=="ollama"&&remoteCount==1&&approvalCount==1,"failed paid request never makes second billable call");
+var emptyFallback=await AnalysisRouter.RunConfigured("auto",true,true,_=>false,(_,_)=>false,
+    (_,_,_)=>Task.FromResult(("  ","fake")), _=>Task.FromResult(("합성 대체 결과","local")), _=>{},CancellationToken.None);
+Assert(emptyFallback.Provider=="ollama"&&emptyFallback.Fallback.Contains("빈 응답"),"blank remote response falls back locally");
 using(var stop=new CancellationTokenSource()){
     bool ranLocal=false;
     try{

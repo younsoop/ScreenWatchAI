@@ -595,14 +595,63 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
         if(!AnalysisGuides.IsTask(task))task="정리";
         // Resolve from the stored per-task setting, not a shared UI prompt.
         var guide=store.Data.GuideFor(task);
+        var clock=Stopwatch.StartNew();string stage="capture";
+        void Stage(string code,string label){stage=code;AnalysisDiagnostics.Write(Store.Root,stage,"start",clock.ElapsedMilliseconds);Send("status",label);}
+        void Failure(string reason){Send("analysisFailure",reason+" · "+clock.Elapsed.TotalSeconds.ToString("0")+"초 · 캡처 및 이전 결과 유지");Send("status",reason);}
         active=true;analysisCancelledManually=false;pending=new();pending.CancelAfter(TimeSpan.FromSeconds(store.Data.AnalysisTimeoutSeconds));Send("busy",true);
         try{
             var ct=pending.Token;var gemModel=store.Data.GeminiModel;
+            Stage("capture","캡처 이미지 준비 중");
             var png=await Task.Run(()=>images.Select(im=>{ct.ThrowIfCancellationRequested();return CaptureService.Png(im);}).ToArray(),ct);
             ct.ThrowIfCancellationRequested();
             string id=Str(p,"id");
             bool recommended=store.Data.Selection=="recommend";
-            if(recommended){
+            // Local recommendation and extraction are one image request on the default route.
+            bool localOnly=automatic?AnalysisRouter.AutomaticMode(provider,store.Data.AutoCloudFree)=="ollama":provider=="ollama";
+            async Task<(string Text,string Model)> Local(string request,CancellationToken token){
+                var chosen=await ai.ResolveModel(model,token);
+                Send("status","Ollama · "+chosen+" 분석 중");
+                try{return(await ai.Analyze("ollama",chosen,request,png,token),chosen);}
+                catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+                catch{
+                    token.ThrowIfCancellationRequested();
+                    AnalysisDiagnostics.Write(Store.Root,"analysis","retry",clock.ElapsedMilliseconds);
+                    var alternate=await ai.ResolveModel("",token,chosen);
+                    Send("status","Ollama · 대체 로컬 모델 "+alternate+" 분석 중");
+                    return(await ai.Analyze("ollama",alternate,request,png,token),alternate);
+                }
+            }
+            AnalysisRouter.Result? combinedResult=null;
+            DirectTemplateService.Parsed? combinedValues=null;
+            if(recommended&&localOnly){
+                Stage("catalog","등록 서식의 입력 항목 확인 중");
+                var catalog=await Task.Run(()=>TemplateRecommendation.Collect(store.Data.Templates.ToArray()),ct);
+                if(catalog.Candidates.Length>0){
+                    var guides=store.Data.Templates.Where(t=>t.IsDirect&&catalog.Candidates.Any(c=>c.Id==t.Id))
+                        .ToDictionary(t=>t.Id,t=>t.DirectGuide??"");
+                    Stage("analysis","Ollama · 서식 추천 및 항목 동시 분석 중");
+                    (string Text,string Model) answer;
+                    try{answer=await Local(TemplateRecommendation.CombinedPrompt(catalog.Candidates,task,guide,guides),ct);}
+                    catch(OperationCanceledException){throw;}
+                    catch{
+                        // A failed combined prompt may still allow a simpler basic extraction.
+                        AnalysisDiagnostics.Write(Store.Root,"analysis","retry",clock.ElapsedMilliseconds);
+                        answer=await Local(AnalysisGuides.BuildPrompt(guide,[]),ct);
+                        combinedResult=new(answer.Text,"ollama",answer.Model,"통합 분석 실패 · 기본 보고서 대체");
+                    }
+                    var combined=TemplateRecommendation.ParseCombined(answer.Text,catalog.Candidates);
+                    var choice=combinedResult!=null?"":automatic?combined.Suggestion.Id:ConfirmTemplate(catalog,combined.Suggestion,ct);
+                    if(choice==null){ct.ThrowIfCancellationRequested();Failure("서식 선택 취소");return;}
+                    id=choice;
+                    if(id==combined.Suggestion.Id&&id.Length>0&&combined.Fields.Values.Values.Any(v=>!string.IsNullOrWhiteSpace(v))){
+                        combinedResult=new(answer.Text,"ollama",answer.Model,"");
+                        combinedValues=combined.Fields;
+                    }else if(id.Length==0&&!string.IsNullOrWhiteSpace(combined.Report))
+                        combinedResult=new(combined.Report,"ollama",answer.Model,"");
+                    // A manual override or malformed envelope may require one additional local call.
+                }else id="";
+            }else if(recommended){
+                Stage("catalog","등록 서식 추천 중");
                 var choice=await RecommendTemplate(task,guide,png,ct,automatic,id);
                 if(choice==null){ct.ThrowIfCancellationRequested();Send("status","서식 선택 취소 · 분석하지 않았습니다.");return;}
                 ct.ThrowIfCancellationRequested();id=choice;
@@ -643,26 +692,39 @@ if(m.Msg==WM_HOTKEY&&m.WParam.ToInt32()==HOTKEY){RequestCapture();return;}base.W
                 var externalModel=name=="chatgpt"?store.Data.ChatGptModel:store.Data.ClaudeModel;
                 return(await externalAi.Analyze(name,store.LoadExternalKey(name),externalModel,prompt,png,paid,token),externalModel);
             }
-            var routed=await AnalysisRouter.RunConfigured(provider,automatic,store.Data.AutoCloudFree,Paid,Consent,Remote,
-                async token=>{
-                    var chosen=await ai.ResolveModel(model,token);
-                    Send("status","Ollama · "+chosen+" 분석 중");
-                    return (await ai.Analyze("ollama",chosen,prompt,png,token),chosen);
-                },message=>Send("status",message),ct);
+            Stage("analysis","AI 분석 중");
+            var routed=combinedResult??await AnalysisRouter.RunConfigured(provider,automatic,store.Data.AutoCloudFree,Paid,Consent,Remote,
+                token=>Local(prompt,token),message=>Send("status",message),ct);
             ct.ThrowIfCancellationRequested();
             if(routed.Fallback.Length>0&&routed.Fallback.StartsWith("Gemini:")){geminiStatus=routed.Fallback.Split(" → ")[0];Send("geminiStatus",geminiStatus);}
+            Stage("format","분석 결과와 서식 항목 확인 중");
+            bool review=false;
             if(t?.IsDirect==true){
                 var parts=DirectTemplateService.Parts(t.DirectText!);
-                var parsed=DirectTemplateService.Parse(routed.Text,fields);
+                var parsed=combinedValues??DirectTemplateService.Parse(routed.Text,fields);
+                review=parsed.NeedsReview;
                 var output=DirectTemplateService.Render(parts,parsed.Values);
-                Send("result",new{text=output,templateId=t.Id,fields,values=parsed.Values,directParts=parts,needsReview=parsed.NeedsReview,provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
+                Send("result",new{text=output,templateId=t.Id,fields,values=parsed.Values,directParts=parts,needsReview=parsed.NeedsReview,rawReview=review&&combinedValues==null?routed.Text:"",provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
             }else{
-                var output=fields.Length==0?IncomeAssetReport.Format(routed.Text):routed.Text;
-                Send("result",new{text=output,templateId=t?.Id,fields,provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
+                var parsed=fields.Length>0?(combinedValues??DirectTemplateService.Parse(routed.Text,fields)):null;
+                review=parsed?.NeedsReview??false;
+                var output=parsed==null?IncomeAssetReport.Format(routed.Text):string.Join(Environment.NewLine,fields.Select(f=>f+": "+(string.IsNullOrWhiteSpace(parsed.Values[f])?"[확인 필요]":parsed.Values[f])));
+                if(string.IsNullOrWhiteSpace(output))throw new InvalidOperationException("빈 결과");
+                Send("result",new{text=output,templateId=t?.Id,fields,values=parsed?.Values,needsReview=review,rawReview=review&&combinedValues==null?routed.Text:"",provider=routed.Provider,model=routed.Model,fallback=routed.Fallback});
             }
+            AnalysisDiagnostics.Write(Store.Root,"done",review?"review":"ok",clock.ElapsedMilliseconds);
             store.Log(task,routed.Provider,t?.Id);State();
         }catch(OperationCanceledException) when(pending.IsCancellationRequested){
-            Send("status",analysisCancelledManually?"분석 중지 완료 · 캡처 및 이전 결과 유지":"분석 제한 시간 초과 · 캡처 및 이전 결과 유지");
+            AnalysisDiagnostics.Write(Store.Root,stage,analysisCancelledManually?"cancelled":"timeout",clock.ElapsedMilliseconds);
+            Failure(analysisCancelledManually?"분석 중지 완료":"분석 제한 시간 초과 ("+(stage switch{"capture"=>"이미지 준비","catalog"=>"서식 추천","format"=>"결과 변환",_=>"AI 분석"})+")");
+        }catch(Exception e){
+            AnalysisDiagnostics.Write(Store.Root,stage,"failed",clock.ElapsedMilliseconds);
+            Failure(stage switch{
+                "capture"=>"캡처 이미지 준비 실패",
+                "catalog"=>"등록 서식 확인 실패 · 서식 파일 및 입력 항목 확인",
+                "format"=>"결과 서식 변환 실패",
+                _=>e is HttpRequestException?"AI 연결 실패 · Ollama 실행 및 연결 확인":"AI 분석 실패 · 모델 설치, 응답 또는 연결 상태 확인"
+            });
         }finally{pending.Dispose();pending=null;active=false;Send("busy",false);}
     }
     protected override void Dispose(bool disposing){if(disposing&&!IsDisposed){closing=true;if(registered&&IsHandleCreated)UnregisterHotKey(Handle,HOTKEY);registered=false;pending?.Cancel();placementTimer.Dispose();foreach(var b in images)b.Dispose();tray.Dispose();ai.Dispose();gemini.Dispose();externalAi.Dispose();updateLifetime.Cancel();updater.Dispose();updateLifetime.Dispose();}base.Dispose(disposing);}

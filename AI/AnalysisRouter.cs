@@ -31,6 +31,7 @@ public static class AnalysisRouter
                     status("1/4 Gemini · 무료 조건 재확인 및 분석 중");
                     var text=await generateGemini(ct);
                     ct.ThrowIfCancellationRequested();
+                    if(string.IsNullOrWhiteSpace(text))throw new InvalidOperationException("빈 응답");
                     return new(text,"gemini",geminiModel,"");
                 }
                 reason="외부 전송 미승인";
@@ -53,6 +54,7 @@ public static class AnalysisRouter
         try{
             var result=await local(ct);
             ct.ThrowIfCancellationRequested();
+            if(string.IsNullOrWhiteSpace(result.Text))throw new InvalidOperationException("빈 응답");
             return new(result.Text,"ollama",result.Model,fallback);
         }
         catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
@@ -84,6 +86,7 @@ public static class AnalysisRouter
                 status(Label(provider)+(usePaid?" · 유료 허용 승인 · 분석 중":" · 무료 조건 확인 및 분석 중"));
                 var result=await remote(provider,usePaid,ct);
                 ct.ThrowIfCancellationRequested();
+                if(string.IsNullOrWhiteSpace(result.Text)){reasons.Add(Label(provider)+": 빈 응답");if(usePaid)break;continue;}
                 return new(result.Text,provider,result.Model,string.Join(" → ",reasons));
             }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
             catch(GeminiClient.Blocked e){reasons.Add(Label(provider)+": "+e.Message);}
@@ -96,6 +99,7 @@ public static class AnalysisRouter
         status("Ollama · 로컬 분석 중");
         var localResult=await local(ct);
         ct.ThrowIfCancellationRequested();
+        if(string.IsNullOrWhiteSpace(localResult.Text))throw new InvalidOperationException("Ollama 빈 응답");
         return new(localResult.Text,"ollama",localResult.Model,string.Join(" → ",reasons));
     }
 }
